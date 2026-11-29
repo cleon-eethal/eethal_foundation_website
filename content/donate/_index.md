@@ -13,15 +13,11 @@ EETHAL Foundation is a 501(c)(3) non-profit organization. Your donations are tax
 
 ### Zelle
 
-Send to: info@eethalfoundation.org
+Send to: donations@eethalfoundation.org
 
 ### PayPal
 
 [PayPal.me/eethalfoundation](https://paypal.me/eethalfoundation)
-
-### Venmo
-
-@eethalfoundation
 
 {{< cta title="Questions?" link="/contact/" buttonText="Contact Us" >}}
 Interested in sponsoring a program or making a larger gift? We'd love to talk!
