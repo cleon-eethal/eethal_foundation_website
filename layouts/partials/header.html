@@ -1,3 +1,6 @@
+{{/* Shown only when the portal page is in the build. The public site skips drafts, so it has no portal. */}}
+{{ $portal := "" }}
+{{ with site.GetPage "/portal" }}{{ $portal = .RelPermalink }}{{ end }}
 <header class="bg-eethal-50 shadow-md sticky top-0 z-50 border-b-2 border-eethal-200">
   <div class="section-container">
     <div class="flex justify-between items-center py-3">
@@ -11,7 +14,7 @@
       </a>
 
       <!-- Desktop Navigation -->
-      <nav class="hidden lg:flex items-center space-x-8">
+      <nav class="hidden lg:flex items-center space-x-8{{ if $portal }} ml-auto{{ end }}">
         {{ range .Site.Menus.main }}
           {{ if eq .Name "Young Translators" }}
             <!-- Dropdown menu for Young Translators -->
@@ -58,6 +61,12 @@
           {{ end }}
         {{ end }}
       </nav>
+
+      {{ with $portal }}
+        <a href="{{ . }}" class="ml-auto mr-4 rounded-md border border-eethal-600 px-4 py-1.5 font-medium text-eethal-600 hover:bg-eethal-600 hover:text-white lg:ml-8 lg:mr-0">
+          Login
+        </a>
+      {{ end }}
 
       <!-- Mobile Menu Button -->
       <button id="mobile-menu-toggle" class="lg:hidden text-gray-700 hover:text-eethal-600">
