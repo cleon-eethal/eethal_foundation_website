@@ -73,14 +73,27 @@ async function report(env: Env, params: URLSearchParams) {
   return { totals: totals.results[0], people: people.results, teams: teams.results };
 }
 
+const ENTRY_SORTS: Record<string, string[]> = {
+  date: ["h.service_date"],
+  name: ["p.name_key"],
+  team: ["t.organization", "t.name"],
+  activity: ["t.activity"],
+  minutes: ["h.minutes"],
+  source: ["h.source", "h.tab"],
+};
+
 async function entries(env: Env, params: URLSearchParams) {
   const { where, values } = filters(params);
   const page = Number(params.get("page") ?? 0);
   if (!Number.isInteger(page) || page < 0) throw new HttpError("Bad page number");
+  const sort = params.get("sort") ?? "date";
+  if (!Object.hasOwn(ENTRY_SORTS, sort)) throw new HttpError("Cannot sort by that");
+  const order = params.get("order") === "asc" ? "ASC" : "DESC";
+  const orderBy = ENTRY_SORTS[sort].map((column) => `${column} ${order} NULLS LAST`).join(", ");
   const { results } = await env.DB.prepare(
     `SELECT h.service_date AS date, h.person_id, p.name, t.organization, t.name AS team, t.activity,
        h.minutes, h.source, h.tab, h.cell
-     ${FROM} ${where} ORDER BY h.service_date DESC, p.name, h.row_key LIMIT ? OFFSET ?`,
+     ${FROM} ${where} ORDER BY ${orderBy}, h.service_date DESC, p.name_key, h.row_key LIMIT ? OFFSET ?`,
   ).bind(...values, PAGE_SIZE + 1, page * PAGE_SIZE).all();
   return { entries: results.slice(0, PAGE_SIZE), more: results.length > PAGE_SIZE };
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { getPlatformProxy } from "wrangler";
 import { periodDates } from "../../assets/js/portal/periods.ts";
+import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
 import { parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
 import worker from "../src/worker.ts";
 
@@ -240,4 +241,26 @@ test("report periods", () => {
   assert.deepEqual(range("this-month", 2026, 11, 27), ["2026-12-01", "2026-12-31"]);
   assert.deepEqual(range("all", 2026, 0, 1), ["", ""]);
   assert.equal(periodDates("custom"), null);
+});
+
+test("entries sort on the server, across pages", async () => {
+  const sorted = async (sort: string, order: string) => (await body(`/api/entries?sort=${sort}&order=${order}`)).entries;
+  for (const [sort, value] of Object.entries({ date: (e: any) => e.date, name: (e: any) => e.name.toLowerCase(), minutes: (e: any) => e.minutes })) {
+    const up = (await sorted(sort, "asc")).map(value);
+    assert.ok(new Set(up).size > 1);
+    assert.deepEqual(up, sortRows(up, (v: any) => v, false));
+    assert.deepEqual((await sorted(sort, "desc")).map(value), sortRows(up, (v: any) => v, true));
+  }
+  for (const sort of ["team", "activity", "source"]) assert.ok((await sorted(sort, "asc")).length);
+  for (const sort of ["h.minutes", "toString"]) assert.equal((await call(`/api/entries?sort=${sort}`)).status, 400);
+});
+
+test("sorting report tables", () => {
+  const rows = [{ n: "b", v: 9 }, { n: "A", v: 100 }, { n: "", v: null }, { n: "LATS - 10", v: 9 }, { n: "LATS - 2", v: 0 }];
+  const names = (value: (r: any) => any, descending: boolean) => sortRows(rows, value, descending).map((r) => r.n);
+  assert.deepEqual(names((r) => r.n, false), ["A", "b", "LATS - 2", "LATS - 10", ""]);
+  assert.deepEqual(names((r) => r.n, true), ["LATS - 10", "LATS - 2", "b", "A", ""]);
+  assert.deepEqual(names((r) => r.v, true), ["A", "b", "LATS - 10", "LATS - 2", ""]); // ties keep their order
+  assert.deepEqual(nextSort({ column: "name", descending: false }, "hours", true), { column: "hours", descending: true });
+  assert.deepEqual(nextSort({ column: "hours", descending: true }, "hours", true), { column: "hours", descending: false });
 });

@@ -53,11 +53,13 @@ export function select(all: string, choices: [string, string][]): HTMLSelectElem
   return node;
 }
 
-export function table(headers: string[], rows: Child[][], numeric: number[] = [], empty = "No hours match these filters."): HTMLElement {
+export function table(headers: Child[], rows: Child[][], numeric: number[] = [], empty = "No hours match these filters.", sorted?: { column: number; descending: boolean }): HTMLElement {
   const align = (column: number) => (numeric.includes(column) ? "text-right tabular-nums" : "text-left");
   if (!rows.length) return el("p", "p-6 text-gray-600", empty);
+  const heads = headers.map((h, i) => el("th", `px-3 py-2 font-semibold ${align(i)}`, h));
+  if (sorted) heads[sorted.column].setAttribute("aria-sort", sorted.descending ? "descending" : "ascending");
   return el("div", "overflow-x-auto", el("table", "min-w-full text-sm",
-    el("thead", "bg-eethal-50 text-gray-700", el("tr", "", ...headers.map((h, i) => el("th", `px-3 py-2 font-semibold ${align(i)}`, h)))),
+    el("thead", "bg-eethal-50 text-gray-700", el("tr", "", ...heads)),
     el("tbody", "divide-y divide-gray-200", ...rows.map((row) => el("tr", "", ...row.map((cell, i) => el("td", `px-3 py-2 ${align(i)}`, cell)))))));
 }
 

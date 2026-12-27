@@ -1,7 +1,8 @@
 /** Volunteer hours, which are read-only, and the tabs that lead to everything else. */
 
-import { LINK, button, el, field, get, hours, input, select, table } from "./ui.ts";
+import { LINK, button, el, field, get, hours, input, select, table, type Child } from "./ui.ts";
 import { PERIODS, periodDates } from "./periods.ts";
+import { nextSort, sortRows, type Sort } from "./sort.ts";
 import { showTeams } from "./teams.ts";
 import { newTabLink, sheetAddress, showYears } from "./years.ts";
 import { showVolunteers } from "./volunteers.ts";
@@ -17,6 +18,16 @@ interface Entry {
 }
 interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
 type View = "people" | "teams" | "entries" | "issues" | "info" | "manage" | "years";
+
+/** A table column. The cell shows the value unless it says otherwise. */
+interface Column<T> { id: string; title: string; value: (row: T) => string | number | null; cell?: (row: T) => Child; numeric?: boolean; largestFirst?: boolean }
+
+const sumColumns: Column<Sums>[] = [
+  { id: "entries", title: "Entries", value: (s) => s.entries, numeric: true },
+  { id: "hours", title: "Hours", value: (s) => s.minutes, cell: (s) => hours(s.minutes), numeric: true },
+  { id: "first", title: "First", value: (s) => s.first, largestFirst: true },
+  { id: "last", title: "Last", value: (s) => s.last, largestFirst: true },
+];
 
 /** The two halves of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
@@ -41,6 +52,11 @@ const ISSUE_KINDS: [kind: string, title: string, advice: string][] = [
 const root = document.getElementById("portal")!;
 const status = document.getElementById("portal-status")!;
 const state = { view: "people" as View, person: null as { id: string; name: string } | null, page: 0 };
+const sorts: Record<"people" | "teams" | "entries", Sort> = {
+  people: { column: "name", descending: false },
+  teams: { column: "organization", descending: false },
+  entries: { column: "date", descending: true },
+};
 let latest = 0;
 let issueCount = 0;
 
@@ -103,6 +119,27 @@ async function start(): Promise<void> {
     void refresh();
   };
 
+  /** A table that sorts when a column title is clicked. The choice stays while filters and tabs change. */
+  function sortedTable<T>(view: keyof typeof sorts, rows: T[], columns: Column<T>[], alreadySorted = false): HTMLElement {
+    const sort = sorts[view];
+    const at = columns.findIndex(({ id }) => id === sort.column);
+    const headers = columns.map(({ id, title, numeric, largestFirst }, i) => {
+      const arrow = el("span", i === at ? "" : "invisible", sort.descending ? " ▼" : " ▲");
+      arrow.setAttribute("aria-hidden", "true");
+      const node = button(title, "whitespace-nowrap font-semibold hover:text-eethal-600", async () => {
+        sorts[view] = nextSort(sorts[view], id, Boolean(numeric || largestFirst));
+        state.page = 0;
+        await refresh();
+        results.querySelector<HTMLElement>("[aria-sort] button")?.focus(); // the table was redrawn
+      });
+      node.append(arrow);
+      return node;
+    });
+    const sorted = alreadySorted ? rows : sortRows(rows, columns[at].value, sort.descending);
+    return table(headers, sorted.map((row) => columns.map(({ value, cell }) => (cell ? cell(row) : String(value(row) ?? "")))),
+      columns.flatMap(({ numeric }, i) => (numeric ? [i] : [])), undefined, { column: at, descending: sort.descending });
+  }
+
   function drawTabs(): void {
     const current = sectionOf(state.view);
     sections.replaceChildren(...SECTIONS.map((section) => {
@@ -141,7 +178,7 @@ async function start(): Promise<void> {
       const [report, { issues }, list] = await Promise.all([
         get<Report>("report", params),
         get<{ issues: Issue[] }>("issues", params),
-        state.view === "entries" ? get<{ entries: Entry[]; more: boolean }>("entries", { ...params, page: String(state.page) }) : null,
+        state.view === "entries" ? get<{ entries: Entry[]; more: boolean }>("entries", { ...params, page: String(state.page), sort: sorts.entries.column, order: sorts.entries.descending ? "desc" : "asc" }) : null,
       ]);
       if (request !== latest) return; // a newer filter change is on its way
 
@@ -154,23 +191,37 @@ async function start(): Promise<void> {
       if (state.person) tabs.append(button(`${state.person.name} ✕`, "rounded-full bg-eethal-100 px-3 py-1 text-sm text-eethal-600", () => show("entries")));
 
       if (state.view === "people") {
-        results.replaceChildren(table(["Name", "Teams", "Entries", "Hours", "First", "Last"], report.people.map((p) => [
-          button(p.name, LINK, () => show("entries", p)), p.teams.split(",").join(", "), String(p.entries), hours(p.minutes), p.first ?? "", p.last ?? ""]), [2, 3]));
+        results.replaceChildren(sortedTable("people", report.people, [
+          { id: "name", title: "Name", value: (p) => p.name, cell: (p) => button(p.name, LINK, () => show("entries", p)) },
+          { id: "teams", title: "Teams", value: (p) => p.teams.split(",").sort().join(", ") },
+          ...sumColumns,
+        ]));
       } else if (state.view === "teams") {
-        results.replaceChildren(table(["Organization", "Team", "Activity", "Volunteers", "Entries", "Hours", "First", "Last"], report.teams.map((t) => [
-          t.organization ?? "–", t.id ? button(t.name, LINK, () => { team.value = t.id!; show("entries"); }) : "No valid team (see To fix)", t.activity ?? "–", String(t.people), String(t.entries), hours(t.minutes), t.first ?? "", t.last ?? ""]), [3, 4, 5]));
+        results.replaceChildren(sortedTable("teams", report.teams, [
+          { id: "organization", title: "Organization", value: (t) => t.organization, cell: (t) => t.organization ?? "–" },
+          { id: "team", title: "Team", value: (t) => t.name, cell: (t) => (t.id ? button(t.name, LINK, () => { team.value = t.id!; show("entries"); }) : "No valid team (see To fix)") },
+          { id: "activity", title: "Activity", value: (t) => t.activity, cell: (t) => t.activity ?? "–" },
+          { id: "people", title: "Volunteers", value: (t) => t.people, numeric: true },
+          ...sumColumns,
+        ]));
       } else if (state.view === "issues") {
         results.replaceChildren(...issueList(issues));
       } else if (list) {
-        results.replaceChildren(table(["Date", "Name", "Team", "Activity", "Minutes", "Where it came from"], list.entries.map((e) => [
-          e.date, button(e.name, LINK, () => show("entries", { id: e.person_id, name: e.name })), e.team ? `${e.organization} / ${e.team}` : "No valid team", e.activity ?? "–", String(e.minutes),
-          `${e.source} / ${e.tab} ${e.cell}`]), [4]));
+        // Entries come one page at a time, so the server sorts them.
+        results.replaceChildren(sortedTable("entries", list.entries, [
+          { id: "date", title: "Date", value: (e) => e.date, largestFirst: true },
+          { id: "name", title: "Name", value: (e) => e.name, cell: (e) => button(e.name, LINK, () => show("entries", { id: e.person_id, name: e.name })) },
+          { id: "team", title: "Team", value: (e) => (e.team ? `${e.organization} / ${e.team}` : "No valid team") },
+          { id: "activity", title: "Activity", value: (e) => e.activity ?? "–" },
+          { id: "minutes", title: "Minutes", value: (e) => e.minutes, numeric: true },
+          { id: "source", title: "Where it came from", value: (e) => `${e.source} / ${e.tab} ${e.cell}` },
+        ], true));
         if (state.page || list.more) {
           const move = (step: number) => { state.page += step; void refresh(); };
           const pager = el("div", "flex items-center gap-4 p-3 text-sm");
-          if (state.page) pager.append(button("← Newer", LINK, () => move(-1)));
+          if (state.page) pager.append(button("← Previous", LINK, () => move(-1)));
           pager.append(`Page ${state.page + 1}`);
-          if (list.more) pager.append(button("Older →", LINK, () => move(1)));
+          if (list.more) pager.append(button("Next →", LINK, () => move(1)));
           results.append(pager);
         }
       }
