@@ -5,6 +5,7 @@
 #   npm run dev -- --login ...  ask for Google sign-in, as online
 set -euo pipefail
 cd "$(dirname "$0")"
+export NODE_USE_SYSTEM_CA=1 # trust what this computer trusts, such as a company network filter
 
 ADMIN=(--var LOCAL_ADMIN:local-developer)
 if [ "${1:-}" = --login ]; then

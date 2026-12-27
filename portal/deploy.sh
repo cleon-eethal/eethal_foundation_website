@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export WRANGLER_SEND_METRICS=false
+export NODE_USE_SYSTEM_CA=1 # trust what this computer trusts, such as a company network filter
 fail() { echo "$*" >&2; exit 1; }
 
 DRY_RUN=

@@ -10,6 +10,7 @@ set -euo pipefail
 umask 077 # these files hold students' names and emails
 cd "$(dirname "$0")"
 export WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true
+export NODE_USE_SYSTEM_CA=1 # trust what this computer trusts, such as a company network filter
 
 COPY=production-copy
 SCRATCH=$(mktemp -d)

@@ -93,8 +93,8 @@ Google needs to know the site (once). In [Google Cloud](https://console.cloud.go
 2. Create an **OAuth client ID** for a web application. Add these redirect addresses, using the site's own address in the second:
    - `http://localhost:8787/auth/callback`
    - `https://SITE/auth/callback`
-3. Store the client ID and secret in Cloudflare: `npx wrangler secret put GOOGLE_CLIENT_ID`, then `npx wrangler secret put GOOGLE_CLIENT_SECRET`.
-4. For `--login` on a laptop, put both in `portal/.dev.vars`, which is never committed, as `NAME=value` lines.
+3. Put the client ID and secret in `portal/.dev.vars`, which is never committed, as `GOOGLE_CLIENT_ID=...` and `GOOGLE_CLIENT_SECRET=...` lines. `--login` on a laptop reads them from there.
+4. Copy both to Cloudflare: `npm run set-secrets`.
 
 This is not the service account key that the sync uses.
 
