@@ -21,9 +21,14 @@ export function button(label: string, className: string, onClick: () => void): H
 
 export const hours = (minutes: number | null) => ((minutes ?? 0) / 60).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** An error reported by the server. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 async function answer<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({ error: "No answer from the server" }));
-  if (!response.ok) throw new Error(body.error);
+  if (!response.ok) throw new ApiError(body.error, response.status);
   return body as T;
 }
 
@@ -34,6 +39,10 @@ export async function get<T>(path: string, params: Record<string, string> = {}):
 
 export async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown = {}): Promise<T> {
   return answer(await fetch(`/api/${path}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+}
+
+export async function signOut(): Promise<void> {
+  await answer(await fetch("/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
 }
 
 export function field(label: string, input: HTMLElement): HTMLElement {

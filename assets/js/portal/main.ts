@@ -1,6 +1,7 @@
 /** Volunteer hours, which are read-only, and the tabs that lead to everything else. */
 
-import { LINK, button, el, field, get, hours, input, select, table, type Child } from "./ui.ts";
+import { ApiError, LINK, PRIMARY, button, el, field, get, hours, input, select, signOut, table, type Child } from "./ui.ts";
+import { showAdmins } from "./admins.ts";
 import { PERIODS, periodDates } from "./periods.ts";
 import { nextSort, sortRows, type Sort } from "./sort.ts";
 import { showTeams } from "./teams.ts";
@@ -17,7 +18,7 @@ interface Entry {
   minutes: number; source: string; tab: string; cell: string;
 }
 interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
-type View = "people" | "teams" | "entries" | "issues" | "info" | "manage" | "years";
+type View = "people" | "teams" | "entries" | "issues" | "info" | "manage" | "years" | "admins";
 
 /** A table column. The cell shows the value unless it says otherwise. */
 interface Column<T> { id: string; title: string; value: (row: T) => string | number | null; cell?: (row: T) => Child; numeric?: boolean; largestFirst?: boolean }
@@ -32,7 +33,7 @@ const sumColumns: Column<Sums>[] = [
 /** The two halves of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
   { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["issues", "To fix"]] },
-  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["years", "Years"]] },
+  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["years", "Years"], ["admins", "Admins"]] },
 ];
 const sectionOf = (view: View) => SECTIONS.find(({ tabs }) => tabs.some(([name]) => name === view))!;
 
@@ -76,9 +77,41 @@ function issueList(issues: Issue[]): HTMLElement[] {
   ];
 }
 
+const SIGN_IN_PROBLEMS: Record<string, string> = {
+  denied: "That Google account is not on the list of admins. Try another account, or ask an admin to add it.",
+  failed: "Sign-in did not finish. Please try again.",
+  setup: "Google sign-in has not been set up on this site yet.",
+};
+
+function askToSignIn(): void {
+  const problem = SIGN_IN_PROBLEMS[new URLSearchParams(location.search).get("signin") ?? ""];
+  status.textContent = "This page is for EETHAL admins.";
+  const link = el("a", `inline-block ${PRIMARY}`, "Sign in with Google") as HTMLAnchorElement;
+  link.href = "/auth/login";
+  root.replaceChildren(el("div", "mt-6 rounded-lg bg-white p-6 shadow", ...(problem ? [el("p", "mb-4 text-red-700", problem)] : []), link));
+}
+
+interface Options { teams: Team[]; lastSync: string | null; user: string; development: boolean; canSignOut: boolean }
+
 async function start(): Promise<void> {
-  const getOptions = () => get<{ teams: Team[]; lastSync: string | null }>("options");
-  const { teams, lastSync } = await getOptions();
+  const getOptions = () => get<Options>("options");
+  const { teams, lastSync, user, development, canSignOut } = await getOptions();
+  if (location.search) history.replaceState(null, "", location.pathname); // an old sign-in message
+  if (development) {
+    root.before(el("p", "mt-4 rounded-md border border-amber-500 bg-amber-100 px-4 py-2 text-sm font-medium text-amber-900",
+      "Development copy on this laptop. Changes here do not reach the real portal."));
+  }
+  if (canSignOut) {
+    const leave = button("Sign out", LINK, async () => {
+      try {
+        await signOut();
+        location.reload();
+      } catch (error) {
+        leave.after(el("span", "ml-3 text-red-700", (error as Error).message));
+      }
+    });
+    root.before(el("p", "mt-1 text-sm text-gray-600", `Signed in as ${user} · `, leave));
+  }
   status.textContent = lastSync ? `Last sync: ${new Date(lastSync.replace(" ", "T") + "Z").toLocaleString()}` : "No hours have been synced yet.";
 
   const search = input("search");
@@ -167,7 +200,7 @@ async function start(): Promise<void> {
       const page = el("div");
       results.replaceChildren(page);
       try {
-        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : showTeams(page, () => void loadTeams()));
+        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : state.view === "admins" ? showAdmins(page, user) : showTeams(page, () => void loadTeams()));
       } catch (error) {
         page.replaceChildren(el("p", "p-6 text-red-700", (error as Error).message));
       }
@@ -242,4 +275,7 @@ async function start(): Promise<void> {
   await refresh();
 }
 
-start().catch((error: Error) => { status.textContent = error.message; });
+start().catch((error: Error) => {
+  if (error instanceof ApiError && error.status === 401) askToSignIn();
+  else status.textContent = error.message;
+});

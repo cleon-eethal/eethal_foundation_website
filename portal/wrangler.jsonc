@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // Trial site: workers.dev address only, no custom domain.
-  "name": "eethal-site-trial",
+  // workers.dev address only, no custom domain. Publish with "npm run deploy".
+  "name": "eethal-portal",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
@@ -9,15 +9,17 @@
   "assets": {
     "directory": "../public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"],
+    "run_worker_first": ["/api/*", "/auth/*"],
     "not_found_handling": "404-page"
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "eethal-portal",
-      // Placeholder: only the local database exists so far.
+      // Placeholder until the production database is created.
       "database_id": "00000000-0000-0000-0000-000000000000",
+      // Names the database files on a laptop. Changing it would make them look empty.
+      "preview_database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ]

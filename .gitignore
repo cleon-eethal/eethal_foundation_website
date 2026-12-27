@@ -22,6 +22,7 @@ __pycache__/
 *.db
 /portal/data/
 /portal/.site/
+/portal/.publish/
 .wrangler/
 .dev.vars*
 .env*

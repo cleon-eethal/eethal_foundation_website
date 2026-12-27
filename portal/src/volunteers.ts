@@ -1,6 +1,6 @@
 /** Volunteer details: list, add, edit, delete and upload. Admins only; worker.ts checks that first. */
 
-import { HttpError, readBody, readText, type Env } from "./http.ts";
+import { HttpError, readBody, readEmail, readText, type Env } from "./http.ts";
 import { allTeams, findTeam } from "./teams.ts";
 
 const TEXT_FIELDS = { name: "Name", student_email: "Student email", parent_email: "Parent email" } as const;
@@ -21,7 +21,7 @@ function readFields(given: any): Partial<Details> {
   for (const [field, label] of Object.entries(TEXT_FIELDS) as [TextField, string][]) {
     if (given?.[field] === undefined) continue;
     const value = readText(given[field], label);
-    if (field.endsWith("email") && value && !/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(value)) throw new HttpError(`${label} is not one valid address`);
+    if (field.endsWith("email")) readEmail(value, label);
     details[field] = value;
   }
   return details;

@@ -41,8 +41,8 @@ const body = async (path: string): Promise<any> => (await call(path)).json();
 
 test("refuses everyone except the local dev server", async () => {
   assert.equal((await call("/api/report")).status, 200);
-  assert.equal((await call("/api/report", { env: { LOCAL_ADMIN: undefined } })).status, 403);
-  assert.equal((await call("/api/report", { host: "eethal-site-trial.example.workers.dev" })).status, 403);
+  assert.equal((await call("/api/report", { env: { LOCAL_ADMIN: undefined } })).status, 401);
+  assert.equal((await call("/api/report", { host: "eethal-portal.example.workers.dev" })).status, 401); // LOCAL_ADMIN never works online
   for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
     assert.equal((await call("/api/report", { method })).status, 403);
     assert.equal((await change(method, "report", {})).status, 405);
@@ -84,7 +84,7 @@ test("issues", async () => {
   assert.deepEqual(await cells("activity=Spoken+English"), ["C2"]);
   assert.deepEqual(await cells("q=ravi"), ["C2"]);
   assert.deepEqual(await cells("from=2025-02-01"), ["C2", ""]); // issues without a date always show
-  assert.equal((await call("/api/issues", { env: { LOCAL_ADMIN: undefined } })).status, 403);
+  assert.equal((await call("/api/issues", { env: { LOCAL_ADMIN: undefined } })).status, 401);
 });
 
 const change = async (method: string, path: string, data: unknown, headers: Record<string, string> = {}, env = {}) => {
@@ -96,10 +96,10 @@ const change = async (method: string, path: string, data: unknown, headers: Reco
 const listed = async () => (await body("/api/volunteers")).volunteers;
 
 test("only a signed-in admin, on the portal itself, can see or change volunteer info", async () => {
-  assert.equal((await call("/api/volunteers", { env: { LOCAL_ADMIN: undefined } })).status, 403);
-  assert.equal((await call("/api/volunteers", { host: "eethal-site-trial.example.workers.dev" })).status, 403);
+  assert.equal((await call("/api/volunteers", { env: { LOCAL_ADMIN: undefined } })).status, 401);
+  assert.equal((await call("/api/volunteers", { host: "eethal-portal.example.workers.dev" })).status, 401);
   const someone = { name: "Mallory Demo" };
-  assert.equal((await change("POST", "", someone, {}, { LOCAL_ADMIN: undefined })).status, 403);
+  assert.equal((await change("POST", "", someone, {}, { LOCAL_ADMIN: undefined })).status, 401);
   assert.equal((await change("POST", "", someone, { Origin: "https://evil.example" })).status, 403);
   assert.equal((await change("POST", "", someone, { "Content-Type": "text/plain" })).status, 403);
   assert.equal((await call("/api/volunteers", { method: "POST" })).status, 403); // no Origin
@@ -173,7 +173,7 @@ test("manage organizations and teams", async () => {
   const all = async () => body("/api/teams");
   const ok = async (method: string, path: string, data: unknown = {}) => assert.equal((await change(method, path, data)).status, 200, `${method} ${path}`);
   const refused = async (status: number, method: string, path: string, data: unknown = {}) => assert.equal((await change(method, path, data)).status, status, `${method} ${path}`);
-  assert.equal((await call("/api/teams", { env: { LOCAL_ADMIN: undefined } })).status, 403);
+  assert.equal((await call("/api/teams", { env: { LOCAL_ADMIN: undefined } })).status, 401);
   assert.equal((await change("POST", "organizations", { name: "X" }, { Origin: "https://evil.example" })).status, 403);
 
   await ok("POST", "organizations", { name: " கிழக்கு  East " });
@@ -263,4 +263,101 @@ test("sorting report tables", () => {
   assert.deepEqual(names((r) => r.v, true), ["A", "b", "LATS - 10", "LATS - 2", ""]); // ties keep their order
   assert.deepEqual(nextSort({ column: "name", descending: false }, "hours", true), { column: "hours", descending: true });
   assert.deepEqual(nextSort({ column: "hours", descending: true }, "hours", true), { column: "hours", descending: false });
+});
+
+// Google sign-in, with Google's side played by a made-up answer.
+const SITE = "https://eethal-portal.example.workers.dev";
+const google = { LOCAL_ADMIN: undefined, GOOGLE_CLIENT_ID: "client", GOOGLE_CLIENT_SECRET: "secret" };
+const visit = (path: string, { cookie = "", method = "GET", env = {}, headers = {}, data = undefined as unknown } = {}) =>
+  worker.fetch(new Request(`${SITE}${path}`, {
+    method, headers: { Cookie: cookie, ...(method === "GET" ? {} : { Origin: SITE, "Content-Type": "application/json" }), ...headers }, body: method === "GET" ? undefined : JSON.stringify(data ?? {}),
+  }), { ...proxy.env, ...google, ...env } as any);
+const cookieFrom = (response: Response, name: string) => response.headers.getSetCookie().find((c) => c.startsWith(`__Host-${name}=`))?.split(";")[0] ?? "";
+
+/** Sign in as email. Change claims, or what comes back from Google, to try a bad sign-in. */
+async function signIn(email: string, { claims = {}, state = "", cookie = "", status = 200 } = {}): Promise<Response> {
+  const started = await visit("/auth/login");
+  const asked = new URL(started.headers.get("Location")!).searchParams;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (address: string, init: any) => {
+    assert.equal(address, "https://oauth2.googleapis.com/token");
+    assert.deepEqual([init.body.get("code"), init.body.get("client_secret"), init.body.get("redirect_uri")], ["one-time", "secret", `${SITE}/auth/callback`]);
+    const { createHash } = await import("node:crypto");
+    assert.equal(createHash("sha256").update(init.body.get("code_verifier")).digest("base64url"), asked.get("code_challenge"));
+    const payload = { iss: "https://accounts.google.com", aud: "client", nonce: asked.get("nonce"), exp: Date.now() / 1000 + 60, email, email_verified: true, ...claims };
+    return Response.json({ id_token: `x.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.x` }, { status });
+  }) as any;
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    return await visit(`/auth/callback?code=one-time&state=${state || asked.get("state")}`, { cookie: cookie || cookieFrom(started, "portal-signin") });
+  } finally {
+    globalThis.fetch = realFetch;
+    console.error = quiet;
+  }
+}
+
+test("only listed Google accounts can sign in", async () => {
+  await proxy.env.DB.prepare("INSERT INTO admins VALUES ('a1', 'asha@example.com', datetime('now'), 'test')").run();
+  const login = await visit("/auth/login");
+  const asked = new URL(login.headers.get("Location")!);
+  assert.equal(asked.origin, "https://accounts.google.com");
+  assert.equal(asked.searchParams.get("scope"), "openid email");
+
+  const ok = await signIn("Asha@Example.com");
+  assert.equal(ok.headers.get("Location"), "/portal/");
+  const full = ok.headers.getSetCookie().find((c) => c.startsWith("__Host-portal-session="))!;
+  for (const part of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) assert.ok(full.includes(part));
+  const cookie = cookieFrom(ok, "portal-session");
+  const options: any = await (await visit("/api/options", { cookie })).json();
+  assert.deepEqual([options.user, options.development, options.canSignOut], ["asha@example.com", false, true]);
+  const stored = await proxy.env.DB.prepare("SELECT token_hash FROM sessions").first("token_hash");
+  assert.ok(!cookie.includes(stored)); // a copy of the database cannot be used to sign in
+
+  const refused = async (result: Promise<Response>, why: string) => {
+    const response = await result;
+    assert.equal(response.headers.get("Location"), `/portal/?signin=${why}`);
+    assert.equal(cookieFrom(response, "portal-session"), "");
+  };
+  await refused(signIn("stranger@example.com"), "denied");
+  await refused(signIn("asha@example.com", { state: "other" }), "failed");
+  await refused(signIn("asha@example.com", { cookie: "none=1" }), "failed");
+  await refused(signIn("asha@example.com", { status: 400 }), "failed");
+  for (const claims of [{ aud: "another-app" }, { iss: "https://evil.example" }, { nonce: "old" }, { exp: 1 }, { email_verified: false }, { email: undefined }]) {
+    await refused(signIn("asha@example.com", { claims }), "failed");
+  }
+  await refused(visit("/auth/login", { env: { GOOGLE_CLIENT_SECRET: undefined } }), "setup");
+  assert.equal((await visit("/api/report", { cookie: "__Host-portal-session=guess" })).status, 401);
+  assert.equal((await visit("/api/report", { cookie: cookie.replace("__Host-", "") })).status, 401);
+  assert.equal((await visit("/auth/other")).status, 404);
+});
+
+test("sessions end on sign-out, after a week, and when an admin is removed", async () => {
+  const works = async (cookie: string) => (await visit("/api/report", { cookie })).status === 200;
+  const enter = async (email: string) => cookieFrom(await signIn(email), "portal-session");
+
+  const first = await enter("asha@example.com");
+  const second = await enter("asha@example.com");
+  assert.equal((await visit("/auth/logout", { method: "POST", cookie: first, headers: { Origin: "https://evil.example" } })).status, 403);
+  assert.ok(await works(first));
+  assert.equal((await visit("/auth/logout", { method: "POST", cookie: first })).status, 200);
+  assert.deepEqual([await works(first), await works(second)], [false, true]);
+  await proxy.env.DB.prepare("UPDATE sessions SET expires_at = datetime('now', '-1 second')").run();
+  assert.equal(await works(second), false);
+
+  const asha = await enter("asha@example.com");
+  const admins = async () => ((await (await visit("/api/admins", { cookie: asha })).json()) as any).admins;
+  const add = async (email: unknown) => (await visit("/api/admins", { method: "POST", cookie: asha, data: { email } })).status;
+  const remove = async (id: string, cookie = asha) => (await visit(`/api/admins/${id}`, { method: "DELETE", cookie })).status;
+  assert.equal(await remove("a1"), 409); // the only one
+  assert.ok(await works(asha)); // and still signed in
+  assert.deepEqual([await add(" Ravi@Example.com "), await add("ravi@example.com"), await add(""), await add("nope"), await add(5)], [200, 409, 400, 400, 400]);
+  const ravi = (await admins()).find((a: any) => a.email === "ravi@example.com");
+  assert.equal(ravi.added_by, "asha@example.com");
+  const theirs = await enter("ravi@example.com");
+  assert.ok(await works(theirs));
+  assert.equal(await remove(ravi.id), 200);
+  assert.equal(await works(theirs), false); // at once
+  assert.equal(await remove(ravi.id), 404);
+  assert.equal((await visit("/api/admins")).status, 401);
 });

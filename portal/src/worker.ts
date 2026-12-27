@@ -1,20 +1,13 @@
-/** API behind /portal/. Hours are read-only; volunteers, teams and organizations can be edited. Every other address is a static Hugo page. */
+/** API behind /portal/, for signed-in admins. Hours are read-only; everything under Manage can be edited. Every other address is a static Hugo page. */
 
-import { HttpError, type Env } from "./http.ts";
+import { admins } from "./admins.ts";
+import { admin, auth } from "./auth.ts";
+import { HttpError, isLocal, type Env } from "./http.ts";
 import { organizations, teams } from "./teams.ts";
 import { years } from "./years.ts";
 import { volunteers } from "./volunteers.ts";
 
 const PAGE_SIZE = 200;
-
-/**
- * Who is asking, or null. There is no login yet, so only the local dev server
- * is allowed; a deployed copy refuses everyone. Cloudflare Access goes here.
- */
-function admin(request: Request, env: Env): string | null {
-  const { hostname } = new URL(request.url);
-  return env.LOCAL_ADMIN && (hostname === "localhost" || hostname === "127.0.0.1") ? env.LOCAL_ADMIN : null;
-}
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
@@ -54,12 +47,13 @@ function filters(params: URLSearchParams, allowed: Record<string, string> = HOUR
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", values };
 }
 
-async function options(env: Env) {
+async function options(env: Env, request: Request, user: string) {
   const [teams, runs] = await env.DB.batch([
     env.DB.prepare("SELECT id, organization, name, activity FROM team_list ORDER BY organization, name"),
     env.DB.prepare("SELECT created_at FROM sync_runs ORDER BY created_at DESC LIMIT 1"),
   ]);
-  return { teams: teams.results, lastSync: (runs.results[0] as { created_at: string } | undefined)?.created_at ?? null };
+  return { teams: teams.results, lastSync: (runs.results[0] as { created_at: string } | undefined)?.created_at ?? null,
+    user, development: isLocal(new URL(request.url)), canSignOut: user !== env.LOCAL_ADMIN };
 }
 
 async function report(env: Env, params: URLSearchParams) {
@@ -110,22 +104,25 @@ async function issues(env: Env, params: URLSearchParams) {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-    const who = admin(request, env);
-    if (!who) return json({ error: "Not signed in" }, 403);
+    const signingIn = url.pathname.startsWith("/auth/");
+    if (!signingIn && !url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     try {
       // Another website open in the same browser must not be able to send changes.
       if (request.method !== "GET" && (request.headers.get("Origin") !== url.origin || request.headers.get("Content-Type") !== "application/json")) {
         return json({ error: "Not allowed" }, 403);
       }
-      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations|years)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
+      if (signingIn) return await auth(request, env);
+      const who = await admin(request, env);
+      if (!who) return json({ error: "You are signed out. Reload the page to sign in" }, 401);
+      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations|years|admins)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
       if (kind === "volunteers") return json(await volunteers(env, request, id, who));
+      if (kind === "admins") return json(await admins(env, request, id, who));
       if (kind === "teams") return json(await teams(env, request, id));
       if (kind === "years") return json(await years(env, request, id));
       if (kind === "organizations") return json(await organizations(env, request, id));
       if (request.method !== "GET") return json({ error: "Not allowed" }, 405);
       switch (url.pathname) {
-        case "/api/options": return json(await options(env));
+        case "/api/options": return json(await options(env, request, who));
         case "/api/report": return json(await report(env, url.searchParams));
         case "/api/entries": return json(await entries(env, url.searchParams));
         case "/api/issues": return json(await issues(env, url.searchParams));

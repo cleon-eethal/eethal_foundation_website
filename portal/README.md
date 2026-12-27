@@ -5,7 +5,7 @@ Copies volunteer hours from the Google Sheets logs into a Cloudflare D1 database
 There are two kinds of data:
 
 - **Hours come from the spreadsheets.** To fix an hour, a name in a log or a team, change the spreadsheet and sync again. Hours cannot be edited in the portal, and can be rebuilt from the spreadsheets at any time.
-- **Volunteer details, organizations and teams live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** **Download list** backs up the volunteers, but not the list of teams.
+- **Volunteer details, organizations and teams live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** `npm run backup` saves everything.
 
 **This repository is public.** Never commit spreadsheets, database files or real names. Tests and samples use made-up people.
 
@@ -75,7 +75,46 @@ npm run dev                  # the sample database
 npm run dev -- real-2025     # portal/data/real-2025
 ```
 
-Open <http://localhost:8787/portal/>. It needs Hugo 0.154.2. The page works only on this computer: there is no login yet, so the API refuses every request that does not come from the local dev server.
+Open <http://localhost:8787/portal/>. It needs Hugo 0.154.2. It opens without signing in, works only on this computer, and shows a Development banner. To try Google sign-in here, add `--login` after `--`; see **Admins and sign-in**.
+
+## Admins and sign-in
+
+Online, only the Google accounts listed under **Manage > Admins** can sign in. The list is checked on every request, so removing someone takes effect at once. A sign-in lasts 7 days.
+
+Add the first admin from the command line. The last word is a laptop database, or `production`:
+
+```sh
+npm run add-admin -- name@gmail.com production
+```
+
+Google needs to know the site (once). In [Google Cloud](https://console.cloud.google.com/), in a project of its own:
+
+1. Set up the consent screen for external users, with the app name EETHAL Foundation. Publish the app, or only its test users can sign in.
+2. Create an **OAuth client ID** for a web application. Add these redirect addresses, using the site's own address in the second:
+   - `http://localhost:8787/auth/callback`
+   - `https://SITE/auth/callback`
+3. Store the client ID and secret in Cloudflare: `npx wrangler secret put GOOGLE_CLIENT_ID`, then `npx wrangler secret put GOOGLE_CLIENT_SECRET`.
+4. For `--login` on a laptop, put both in `portal/.dev.vars`, which is never committed, as `NAME=value` lines.
+
+This is not the service account key that the sync uses.
+
+## Laptop and production
+
+Code goes up from the laptop. Real data is edited in production and copied down. Edits are never merged. Run these in `portal/`; the ones that change production ask first.
+
+| Command | What it does |
+| --- | --- |
+| `npm run deploy -- --dry-run` | Test and build everything, publish nothing |
+| `npm run deploy` | Test, build, back up production, update its structure, publish |
+| `npm run backup` | Save production to `data/backups` |
+| `npm run backup -- real-2025` | Save a laptop database |
+| `npm run copy-down` | Replace `data/production-copy` with production |
+| `npm run restore -- FILE.sql NAME` | Load a backup into a new laptop database |
+
+- To undo a release, run `npx wrangler rollback`. It does not undo changes to the database structure, so make those in a way the previous version can live with, such as adding a column.
+- Cloudflare can also return the database to an earlier moment: `npx wrangler d1 time-travel`.
+- Backups hold students' names and emails. They stay on this computer, and are not deleted for you.
+- **Production does not exist yet.** Until its `database_id` is in `wrangler.jsonc`, these commands refuse to touch it.
 
 ## Rules
 

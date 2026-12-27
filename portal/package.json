@@ -3,6 +3,11 @@
   "private": true,
   "scripts": {
     "dev": "./dev.sh",
+    "deploy": "./deploy.sh",
+    "backup": "./database.sh backup",
+    "restore": "./database.sh restore",
+    "copy-down": "./database.sh copy-down",
+    "add-admin": "./database.sh add-admin",
     "db:migrate": "wrangler d1 migrations apply eethal-portal --local",
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
     "test:sync": "../venv/bin/python -m pytest -q tests",
