@@ -22,6 +22,9 @@ from openpyxl.utils import get_column_letter
 METADATA = re.compile(r"\b(notes?|teachers?|class\s*time|count|activity|total)\b", re.IGNORECASE)
 DURATION = re.compile(
     r"(?:(\d+(?:\.\d+)?) ?(?:hours?|hrs?|h)\.?)?(?: ?(?:,|and|&)? ?(\d+(?:\.\d+)?) ?(?:minutes?|mins?|m)\.?)?", re.IGNORECASE)
+WRITTEN_DATE = re.compile(r"([a-z]{3,9})\.? ?(\d{1,2})[ :.]*(?:, ?|(?<= ))['’]?(\d{4}|\d{2})", re.IGNORECASE)
+US_DATE = re.compile(r"(\d{1,2}) ?([/-]) ?(\d{1,2}) ?\2 ?(\d{4}|\d{2})")  # month first
+MONTHS = "january february march april may june july august september october november december".split()
 EARLIEST_YEAR = 2010
 
 
@@ -130,12 +133,25 @@ def match_team(tab: str, organization: str, teams: list[TeamInfo]) -> tuple[Team
 
 
 def read_date(value) -> date | None:
+    """A spreadsheet date, or text such as "July 19, '26" or "7/19/2026", with the month first as in the US. Text needs a year."""
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 100_000:
         return date(1899, 12, 30) + timedelta(days=int(value))
+    if isinstance(value, str):
+        if match := WRITTEN_DATE.fullmatch(clean(value)):
+            name, day, year = match.groups()
+            month = next((n for n, full in enumerate(MONTHS, start=1) if full.startswith(name.lower())), 0)
+        elif match := US_DATE.fullmatch(clean(value)):
+            month, _, day, year = match.groups()
+        else:
+            return None
+        try:
+            return date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
+        except ValueError:  # such as February 30, or an unknown month
+            return None
     return None
 
 

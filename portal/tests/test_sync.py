@@ -14,7 +14,7 @@ from make_sample_data import make_sample, teams_sql, write_log
 from sync.checks import find_issues
 from sync.database import DatabaseError, WranglerDatabase
 from sync.google import FILES, FOLDER, SHEET, XLSX, download_logs, read_config
-from sync.parser import TeamInfo, WorkbookError, match_team, organization_from_filename, parse_folder, parse_logs, read_minutes, source_id
+from sync.parser import TeamInfo, WorkbookError, match_team, organization_from_filename, parse_folder, parse_logs, read_date, read_minutes, source_id
 from sync.planner import STATE_QUERIES, build_plan, insert
 
 TODAY = date(2025, 12, 31)
@@ -118,6 +118,27 @@ def test_text_with_units_is_counted_and_listed(folder):
     parsed = parse(folder)
     assert [r.minutes for r in parsed.rows] == [30]
     assert len(parsed.interpreted) == 1 and not parsed.problems
+
+
+@pytest.mark.parametrize("text", ["July 19, '26", "july 19,'26", "Jul 19 ,'26 ", "Jul 19   ,'26", "July 19:,'26", "Jul. 19, 2026", "July 19 2026", "July 19, ’26", "7/19/2026", "07/19/26", "7-19-2026", " 7 / 19 / 2026 "])
+def test_reads_dates_typed_as_text(text):
+    assert read_date(text) == date(2026, 7, 19)
+
+
+@pytest.mark.parametrize("text", ["19/7/2026", "7/19", "7/19-2026", "7/19/206", "2/30/2026", "July 19", "July 2026", "July 1926", "Ju 19, 2026", "Julius 19, 2026", "Feb 30, 2026", "July 19, 206", "July 19-20, 2026", "19", ""])
+def test_unclear_dates_are_not_guessed(text):
+    assert read_date(text) is None
+
+
+def test_the_month_comes_first():
+    assert read_date("2/8/2026") == date(2026, 2, 8)
+
+
+def test_hours_on_written_dates_are_counted(folder):
+    write_log(folder / LOG, {"Team 1": (["Asha Demo"], [("Jan 5,'25", 60), ("January 12, 2025", 30), ("1/19/2025", 45), ("1/26/0205", 60)])})
+    parsed = parse_folder(folder, VALID, TODAY)
+    assert [(r.date, r.minutes) for r in parsed.rows] == [("2025-01-05", 60), ("2025-01-12", 30), ("2025-01-19", 45)]
+    assert [p.cell for p in parsed.problems] == ["A6"]  # a mistyped year
 
 
 def test_other_lost_data_is_reported(folder):

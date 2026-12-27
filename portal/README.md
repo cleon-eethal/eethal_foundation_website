@@ -132,6 +132,7 @@ Code goes up from the laptop. Real data is edited in production and copied down.
 - A log keeps its hours when it is renamed in Google Drive. With `--input-dir` a renamed file looks new and would count its hours twice, so keep file names the same.
 - If a log is moved or deleted, its hours are kept as last read, and it is listed under **To fix**.
 - Dates from another year are not counted. The year comes from **Manage > Years**, or from the file name with `--input-dir`.
+- Dates typed as text are read if they give the year, such as "July 19, '26" or "7/19/2026". Dates in numbers are read the US way, month first. Anything else is reported as NOT COUNTED.
 - Text such as "Absent" or "No class" is treated as a comment. Clear units such as "30 mins" or "1 hr 15 min" are read as minutes and listed for checking. Anything unclear, such as "30 mins late" or "1:30", is reported as NOT COUNTED.
 - Different spellings of a name count as different people.
 - Anything that looks wrong is listed by the preview and on the portal's **To fix** tab, with its workbook, tab and cell. The checks are in `sync/checks.py`. The list is rebuilt on every sync, so fixed items disappear.
