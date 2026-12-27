@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { getPlatformProxy } from "wrangler";
+import { allPeriods, histogram, niceStep, periodSize, ticks } from "../../assets/js/portal/chart-data.ts";
 import { periodDates } from "../../assets/js/portal/periods.ts";
 import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
 import { parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
@@ -68,6 +69,28 @@ test("filters", async () => {
   assert.equal(await minutes("q=%25"), 60); // % is a letter to find, not a wildcard
   assert.equal(await minutes(`q=${encodeURIComponent("' OR 1=1 --")}`), null);
   assert.equal((await call("/api/report?from=January")).status, 400);
+});
+
+test("chart data adds up by month or day", async () => {
+  const months = (await body("/api/charts")).rows;
+  assert.deepEqual(months.map((r: any) => [r.period, r.person_id, r.team_id, r.minutes]), [["2025-01", "p1", "t1", 90], ["2025-01", "p2", "t2", 45], ["2025-02", "p2", "t2", 15]]);
+  const days = (await body("/api/charts?by=day&team=t1")).rows;
+  assert.deepEqual(days.map((r: any) => [r.period, r.minutes]), [["2025-01-05", 60], ["2025-01-12", 30]]);
+  assert.equal((await call("/api/charts", { env: { LOCAL_ADMIN: undefined } })).status, 401);
+});
+
+test("chart arithmetic", () => {
+  const rows = (...periods: string[]) => periods.map((period) => ({ period, person_id: "p", team_id: null, minutes: 1 }));
+  assert.deepEqual(allPeriods(rows("2026-02", "2025-11")), ["2025-11", "2025-12", "2026-01", "2026-02"]); // breaks are kept
+  assert.deepEqual(allPeriods(rows("2025-02-27", "2025-03-02")), ["2025-02-27", "2025-02-28", "2025-03-01", "2025-03-02"]);
+  assert.deepEqual(allPeriods([]), []);
+  assert.equal(periodSize("2025-01-01", "2025-01-31"), "day");
+  assert.equal(periodSize("2025-01-01", "2025-12-31"), "month");
+  assert.equal(periodSize("", ""), "month");
+  assert.deepEqual([niceStep(190, 4), niceStep(8, 8), niceStep(0.5, 4)], [50, 1, 1]);
+  assert.deepEqual(ticks(190), [0, 50, 100, 150, 200]);
+  assert.deepEqual(ticks(0.5), [0, 1]);
+  assert.deepEqual(histogram([0.5, 9.9, 10, 40]), [[0, 5, 1], [5, 10, 1], [10, 15, 1], [15, 20, 0], [20, 25, 0], [25, 30, 0], [30, 35, 0], [35, 40, 0], [40, 45, 1]].map(([from, to, count]) => ({ from, to, count })));
 });
 
 test("entries say where they came from", async () => {

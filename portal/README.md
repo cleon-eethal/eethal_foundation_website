@@ -62,6 +62,10 @@ Under **Manage > Volunteer info**, add or edit one volunteer, or upload an `.xls
 - To correct a name, edit the volunteer. Uploading the new spelling would add a second person.
 - Download list writes the same columns, so a backup can be uploaded again.
 
+## Charts
+
+**Hours reports > Charts** draws the hours that match the filters: over time, from organization to team to activity, by team and month, active volunteers, hours per volunteer, and most hours. Periods of about two months or less are shown by day. Every chart can also be shown as a table.
+
 ## Manage organizations and teams
 
 **Manage > Organizations & teams** holds the only valid organizations and teams.

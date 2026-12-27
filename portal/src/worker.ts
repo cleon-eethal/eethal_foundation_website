@@ -67,6 +67,16 @@ async function report(env: Env, params: URLSearchParams) {
   return { totals: totals.results[0], people: people.results, teams: teams.results };
 }
 
+/** Minutes by month or day, volunteer and team. The page adds these up in different ways for each chart. */
+async function charts(env: Env, params: URLSearchParams) {
+  const { where, values } = filters(params);
+  const length = params.get("by") === "day" ? 10 : 7; // YYYY-MM-DD or YYYY-MM
+  const { results } = await env.DB.prepare(
+    `SELECT substr(h.service_date, 1, ${length}) AS period, h.person_id, h.team_id, sum(h.minutes) AS minutes ${FROM} ${where} GROUP BY 1, 2, 3 ORDER BY 1`,
+  ).bind(...values).all();
+  return { rows: results };
+}
+
 const ENTRY_SORTS: Record<string, string[]> = {
   date: ["h.service_date"],
   name: ["p.name_key"],
@@ -124,6 +134,7 @@ export default {
       switch (url.pathname) {
         case "/api/options": return json(await options(env, request, who));
         case "/api/report": return json(await report(env, url.searchParams));
+        case "/api/charts": return json(await charts(env, url.searchParams));
         case "/api/entries": return json(await entries(env, url.searchParams));
         case "/api/issues": return json(await issues(env, url.searchParams));
         default: return json({ error: "Not found" }, 404);

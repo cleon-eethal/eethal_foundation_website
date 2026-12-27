@@ -2,6 +2,8 @@
 
 import { ApiError, LINK, PRIMARY, button, el, field, get, hours, input, select, signOut, table, type Child } from "./ui.ts";
 import { showAdmins } from "./admins.ts";
+import { periodSize, type ChartRow } from "./chart-data.ts";
+import { charts, hideTip } from "./charts.ts";
 import { PERIODS, periodDates } from "./periods.ts";
 import { nextSort, sortRows, type Sort } from "./sort.ts";
 import { showTeams } from "./teams.ts";
@@ -18,7 +20,7 @@ interface Entry {
   minutes: number; source: string; tab: string; cell: string;
 }
 interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
-type View = "people" | "teams" | "entries" | "issues" | "info" | "manage" | "years" | "admins";
+type View = "people" | "teams" | "entries" | "charts" | "issues" | "info" | "manage" | "years" | "admins";
 
 /** A table column. The cell shows the value unless it says otherwise. */
 interface Column<T> { id: string; title: string; value: (row: T) => string | number | null; cell?: (row: T) => Child; numeric?: boolean; largestFirst?: boolean }
@@ -32,7 +34,7 @@ const sumColumns: Column<Sums>[] = [
 
 /** The two halves of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
-  { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["issues", "To fix"]] },
+  { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["issues", "To fix"]] },
   { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["years", "Years"], ["admins", "Admins"]] },
 ];
 const sectionOf = (view: View) => SECTIONS.find(({ tabs }) => tabs.some(([name]) => name === view))!;
@@ -122,7 +124,9 @@ async function start(): Promise<void> {
     node.replaceChildren(node.options[0], ...choices.map(([value, label]) => new Option(label, value)));
     node.value = choices.some(([value]) => value === chosen) ? chosen : "";
   };
+  let organizations: string[] = [];
   const fillTeams = (list: Team[]) => {
+    organizations = [...new Set(list.map((t) => t.organization))];
     fill(team, list.map((t) => [t.id, `${t.organization} / ${t.name}`]));
     fill(activity, [...new Set(list.map((t) => t.activity))].sort().map((a) => [a, a]));
   };
@@ -193,6 +197,7 @@ async function start(): Promise<void> {
 
   async function refresh(): Promise<void> {
     const request = ++latest;
+    hideTip();
     const managing = sectionOf(state.view) === SECTIONS[1];
     for (const part of [filters, cards, status]) part.classList.toggle("hidden", managing); // they are about hours
     if (managing) {
@@ -208,10 +213,11 @@ async function start(): Promise<void> {
     }
     const params = { q: search.value, team: team.value, activity: activity.value, from: from.value, to: to.value, person: state.person?.id ?? "" };
     try {
-      const [report, { issues }, list] = await Promise.all([
+      const [report, { issues }, list, chartRows] = await Promise.all([
         get<Report>("report", params),
         get<{ issues: Issue[] }>("issues", params),
         state.view === "entries" ? get<{ entries: Entry[]; more: boolean }>("entries", { ...params, page: String(state.page), sort: sorts.entries.column, order: sorts.entries.descending ? "desc" : "asc" }) : null,
+        state.view === "charts" ? get<{ rows: ChartRow[] }>("charts", { ...params, by: periodSize(from.value, to.value) }) : null,
       ]);
       if (request !== latest) return; // a newer filter change is on its way
 
@@ -237,6 +243,13 @@ async function start(): Promise<void> {
           { id: "people", title: "Volunteers", value: (t) => t.people, numeric: true },
           ...sumColumns,
         ]));
+      } else if (state.view === "charts") {
+        if (!chartRows) return;
+        const choose = (node: HTMLSelectElement, value: string) => { node.value = value; void refresh(); };
+        results.style.minHeight = `${results.offsetHeight}px`; // charts draw a moment later, and the page must not jump
+        results.replaceChildren(charts({ rows: chartRows.rows, people: report.people, teams: report.teams, organizations,
+          openPerson: (p) => show("entries", p), chooseTeam: (id) => choose(team, id), chooseActivity: (name) => choose(activity, name) }));
+        requestAnimationFrame(() => requestAnimationFrame(() => { results.style.minHeight = ""; }));
       } else if (state.view === "issues") {
         results.replaceChildren(...issueList(issues));
       } else if (list) {
