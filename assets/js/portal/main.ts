@@ -1,6 +1,7 @@
 /** Volunteer hours, which are read-only, and the tabs that lead to everything else. */
 
 import { LINK, button, el, field, get, hours, input, select, table } from "./ui.ts";
+import { PERIODS, periodDates } from "./periods.ts";
 import { showTeams } from "./teams.ts";
 import { newTabLink, sheetAddress, showYears } from "./years.ts";
 import { showVolunteers } from "./volunteers.ts";
@@ -78,8 +79,19 @@ async function start(): Promise<void> {
   };
   const loadTeams = async () => fillTeams((await getOptions()).teams);
   fillTeams(teams);
+  const period = select("", PERIODS);
+  period.options[0].remove(); // no blank choice
+  period.value = "this-year";
   const from = input("date");
   const to = input("date");
+  const customDates = [field("From", from), field("To", to)];
+  const setPeriod = () => {
+    const dates = periodDates(period.value);
+    if (dates) [from.value, to.value] = [dates.from, dates.to]; // custom starts from the dates last shown
+    for (const node of customDates) node.classList.toggle("hidden", Boolean(dates));
+  };
+  period.addEventListener("input", setPeriod);
+  setPeriod();
   const sections = el("nav", "mt-6 flex gap-8 border-b border-gray-300");
   sections.setAttribute("aria-label", "Portal sections");
   const cards = el("div", "mt-6 grid grid-cols-2 gap-4 lg:grid-cols-4");
@@ -167,8 +179,8 @@ async function start(): Promise<void> {
     }
   }
 
-  const filters = el("form", "mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5",
-    field("Find a volunteer", search), field("Team", team), field("Activity", activity), field("From", from), field("To", to));
+  const filters = el("form", "mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4",
+    field("Find a volunteer", search), field("Team", team), field("Activity", activity), field("Period", period), ...customDates);
   filters.addEventListener("submit", (event) => event.preventDefault());
   let timer = 0;
   filters.addEventListener("input", () => {

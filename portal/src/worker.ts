@@ -67,7 +67,7 @@ async function report(env: Env, params: URLSearchParams) {
   const sums = "count(*) AS entries, sum(h.minutes) AS minutes, min(h.service_date) AS first, max(h.service_date) AS last";
   const [totals, people, teams] = await env.DB.batch([
     env.DB.prepare(`SELECT ${sums}, count(DISTINCT h.person_id) AS people, count(DISTINCT h.team_id) AS teams ${FROM} ${where}`).bind(...values),
-    env.DB.prepare(`SELECT p.id, p.name, coalesce(group_concat(DISTINCT t.name), '') AS teams, ${sums} ${FROM} ${where} GROUP BY p.id ORDER BY minutes DESC, p.name`).bind(...values),
+    env.DB.prepare(`SELECT p.id, p.name, coalesce(group_concat(DISTINCT t.name), '') AS teams, ${sums} ${FROM} ${where} GROUP BY p.id ORDER BY p.name_key`).bind(...values),
     env.DB.prepare(`SELECT t.id, t.organization, t.name, t.activity, count(DISTINCT h.person_id) AS people, ${sums} ${FROM} ${where} GROUP BY h.team_id ORDER BY t.organization, t.name`).bind(...values),
   ]);
   return { totals: totals.results[0], people: people.results, teams: teams.results };

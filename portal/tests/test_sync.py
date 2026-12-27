@@ -421,6 +421,16 @@ def test_a_log_that_disappears_keeps_its_hours_and_is_flagged(drive, db):
     assert messages(drive.sync()) == "" and total(db) == 120
 
 
+def test_a_log_without_hours_can_simply_be_moved_out(drive, folder, db):
+    log(folder, ["Asha Demo"], (datetime(2024, 1, 7), 60))
+    drive.files["old"] = ("EAST VOLUNTEER LOG - 2025", SHEET, "f2025", (folder / LOG).read_bytes())
+    assert "2024 date" in messages(drive.sync())
+    del drive.files["old"]
+    assert messages(drive.sync()) == "" and [s[0] for s in statuses(db)] == ["log1"]
+    assert db.execute("SELECT count(*) FROM issues").fetchone()[0] == 0
+    assert not drive.sync().has_changes
+
+
 def test_a_year_that_is_off_is_left_alone(drive, folder, db):
     drive.sync()
     db.executescript("UPDATE years SET active = 0; INSERT INTO years VALUES (2026, 'f2026', 1);")

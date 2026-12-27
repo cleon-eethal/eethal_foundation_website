@@ -64,22 +64,23 @@ def compare_logs(found: list[Log], state: dict[str, list[dict]]) -> tuple[list[L
     """Work out what to store about the logs, and which were renamed.
 
     A log whose hours are stored but that can no longer be read is kept, with a
-    note, so its hours are never lost by moving a file.
+    note, so its hours are never lost by moving a file. One without hours is dropped.
     """
     stored = {row["google_id"]: Log(**row) for row in state["logs"]}
     active = {year["year"] for year in state["years"]}
     reading = {log.source for log in found if log.status == "read"}
+    with_hours = {hour["source"] for hour in state["hours"]}
     logs, renamed = [], []
     for log in found:
         old = stored.get(log.google_id)
         if log.status == "read" and old and old.source and old.source != log.source:
             renamed.append((old.source, log.source))
-        elif log.status == "skipped" and old and old.source and old.source not in reading:
+        elif log.status == "skipped" and old and old.source in with_hours - reading:
             log = replace(log, source=old.source)
         logs.append(log)
     ids = {log.google_id for log in found}
     for old in stored.values():
-        if old.google_id not in ids and old.year in active and old.source and old.source not in reading:
+        if old.google_id not in ids and old.year in active and old.source in with_hours - reading:
             logs.append(replace(old, status="missing", note="It is not in the year's folder"))
     return sorted(logs, key=lambda log: log.google_id), renamed
 
@@ -91,17 +92,21 @@ def build_plan(parsed: ParsedLogs, state: dict[str, list[dict]], now: str, found
     changes: list[str] = []
     state = {**state, "hours": [dict(h) for h in state["hours"]]}
     lost = []
+    sources = set(parsed.sources)  # whose issues are worked out again
     if found is not None:
         plan.logs, plan.renamed = compare_logs(found, state)
         lost = [Problem(log.source, "", "", f"{log.name} is no longer read. {log.note}", "log") for log in plan.logs if log.source and log.status != "read"]
+        kept = {log.source for log in plan.logs}
+        years = {year["year"] for year in state["years"]}
+        sources |= {log["source"] for log in state["logs"] if log["year"] in years and log["source"] and log["source"] not in kept}
         if [asdict(log) for log in plan.logs] != [log for log in state["logs"] if log["year"] in {y["year"] for y in state["years"]}]:
             years = ", ".join(str(y["year"]) for y in state["years"])
             ids = ", ".join(literal(log.google_id) for log in plan.logs)
             setup.append(f"DELETE FROM logs WHERE year IN ({years}) OR google_id IN ({ids});")
             setup += [insert("logs", **asdict(log)) for log in plan.logs]
-    sources = {h["source"] for h in state["hours"]}
+    used = {h["source"] for h in state["hours"]}
     for old, new in plan.renamed:
-        if new in sources:
+        if new in used:
             raise WorkbookError(f"'{old}' was renamed to '{new}', but another log already used that name. Choose a different name")
         setup.append(f"UPDATE hours SET source = {literal(new)}, row_key = {literal(new)} || substr(row_key, {len(old) + 1}) WHERE source = {literal(old)};")
         setup.append(f"DELETE FROM issues WHERE source = {literal(old)};")
@@ -159,8 +164,8 @@ def build_plan(parsed: ParsedLogs, state: dict[str, list[dict]], now: str, found
     tab_teams = {(row.source, row.tab): row.team_id for row in parsed.rows}
     issues = [dict(source=p.source, tab=p.tab, cell=p.cell, kind=p.kind, message=p.message,
                    team_id=tab_teams.get((p.source, p.tab)), service_date=p.date) for p in plan.issues]
-    if issues != [i for i in state["issues"] if i["source"] in parsed.sources or i["kind"] == "log"]:
-        setup.insert(0, f"DELETE FROM issues WHERE source IN ({', '.join(map(literal, parsed.sources))}) OR kind = 'log';")
+    if issues != [i for i in state["issues"] if i["source"] in sources or i["kind"] == "log"]:
+        setup.insert(0, f"DELETE FROM issues WHERE source IN ({', '.join(map(literal, sorted(sources)))}) OR kind = 'log';")
         changes += [insert("issues", **issue) for issue in issues]
 
     if setup or changes:

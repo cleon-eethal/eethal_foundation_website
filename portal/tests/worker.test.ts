@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { getPlatformProxy } from "wrangler";
+import { periodDates } from "../../assets/js/portal/periods.ts";
 import { parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
 import worker from "../src/worker.ts";
 
@@ -51,6 +52,8 @@ test("totals by volunteer and team", async () => {
   const { totals, people, teams } = await body("/api/report");
   assert.deepEqual([totals.minutes, totals.entries, totals.people, totals.teams], [150, 4, 2, 2]);
   assert.deepEqual(people.map((p: any) => [p.name, p.minutes]), [["Asha Demo", 90], ["Ravi 100% Demo", 60]]);
+  const day = await body("/api/report?from=2025-01-12&to=2025-01-12");
+  assert.deepEqual(day.people.map((p: any) => [p.name, p.minutes]), [["Asha Demo", 30], ["Ravi 100% Demo", 45]]); // by name, not hours
   assert.deepEqual(teams.map((t: any) => t.minutes), [90, 60]);
 });
 
@@ -227,4 +230,14 @@ test("manage years", async () => {
   assert.equal(await status("DELETE", "years/2025"), 200);
   assert.deepEqual((await body("/api/years")).logs, []);
   assert.ok((await body("/api/report")).totals.minutes > 0); // hours are kept
+});
+
+test("report periods", () => {
+  const range = (period: string, ...day: [number, number, number]) => Object.values(periodDates(period, new Date(...day, 23, 59)) ?? {});
+  assert.deepEqual(range("this-year", 2026, 11, 31), ["2026-01-01", "2026-12-31"]);
+  assert.deepEqual(range("last-year", 2026, 0, 1), ["2025-01-01", "2025-12-31"]);
+  assert.deepEqual(range("this-month", 2028, 1, 10), ["2028-02-01", "2028-02-29"]);
+  assert.deepEqual(range("this-month", 2026, 11, 27), ["2026-12-01", "2026-12-31"]);
+  assert.deepEqual(range("all", 2026, 0, 1), ["", ""]);
+  assert.equal(periodDates("custom"), null);
 });
