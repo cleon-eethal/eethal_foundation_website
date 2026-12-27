@@ -13,3 +13,16 @@ __pycache__/
 *$py.class
 *.csv
 *.pyc
+
+# Volunteer portal: never commit real data, local databases or secrets (this repo is public)
+*.xlsx
+*.xls
+*.sqlite
+*.sqlite3
+*.db
+/portal/data/
+/portal/.site/
+.wrangler/
+.dev.vars*
+.env*
+venv/

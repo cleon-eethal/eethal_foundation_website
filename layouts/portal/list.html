@@ -1,0 +1,10 @@
+{{ define "main" }}
+<div class="section-container py-8">
+  <h1 class="text-3xl font-bold text-eethal-600">{{ .Title }}</h1>
+  <p id="portal-status" class="mt-1 text-sm text-gray-600" role="status">Loading…</p>
+  <div id="portal"></div>
+  <noscript>This page needs JavaScript.</noscript>
+</div>
+{{ $script := resources.Get "js/portal/main.ts" | js.Build (dict "targetPath" "js/portal.js" "minify" true) | fingerprint }}
+<script src="{{ $script.RelPermalink }}" integrity="{{ $script.Data.Integrity }}" defer></script>
+{{ end }}
