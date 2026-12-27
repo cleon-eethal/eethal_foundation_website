@@ -10,7 +10,7 @@ WorkbookError rather than looking like a workbook with no hours.
 
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -174,8 +174,8 @@ def is_blank(value) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
-def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedLogs) -> bool:
-    """Read one tab. Returns whether it has the volunteer log layout."""
+def _parse_tab(sheet, formulas, source, organization, teams, years, today, out: ParsedLogs) -> bool:
+    """Read one tab. Dates outside years, if any are given, are not counted. Returns whether it has the volunteer log layout."""
     tab = clean(sheet.title)
     grid = [list(row) for row in sheet.iter_rows(values_only=True)]
     if len(grid) < 3:
@@ -219,6 +219,7 @@ def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedL
     team, note = match_team(tab, organization, teams)
     before = len(out.rows)
     seen: Counter = Counter()
+    wrong_year: dict[int, list[tuple[int, int]]] = defaultdict(list)  # year -> (row, entries)
     for index, row in enumerate(grid[2:], start=3):
         filled = []
         for column, name in students:
@@ -237,14 +238,14 @@ def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedL
             continue
         day = read_date(row[0])
         if day is None or not EARLIEST_YEAR <= day.year <= today.year + 1:
-            shown = "missing" if is_blank(row[0]) else f"not usable ({row[0]!r})"
+            shown = "missing" if is_blank(row[0]) else f"not usable ({day or repr(row[0])})"
             out.problems.append(Problem(source, tab, f"A{index}", f"date is {shown}, so {len(filled)} entries on this row were skipped", "not_counted"))
+            continue
+        if years and day.year not in years:
+            wrong_year[day.year].append((index, len(filled)))
             continue
         if day > today:
             out.warnings.append(Problem(source, tab, f"A{index}", f"date {day} is in the future", "date", day.isoformat()))
-        years = re.findall(r"20\d{2}", source)
-        if years and str(day.year) not in years:
-            out.warnings.append(Problem(source, tab, f"A{index}", f"date {day} does not match the year in the file name", "date", day.isoformat()))
 
         for name, cell, value in filled:
             base = "|".join((source, team_key(tab), name_key(name), day.isoformat()))
@@ -258,46 +259,60 @@ def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedL
                 out.interpreted.append(Problem(source, tab, cell, f"{clean(value)!r} for {name} read as {minutes:g} minutes; the total in the sheet leaves it out", "text", day.isoformat()))
             out.rows.append(HourRow(
                 key, source, tab, cell, name, name_key(name), team and team.id, day.isoformat(), minutes))
+    for year, found in sorted(wrong_year.items()):
+        rows = [row for row, _ in found]
+        where = f"row {rows[0]} has a {year} date" if len(rows) == 1 else f"{len(rows)} rows from {rows[0]} to {rows[-1]} have {year} dates"
+        out.problems.append(Problem(source, tab, f"A{rows[0]}", f"{where}, but this log is for {' and '.join(map(str, sorted(years)))}, "
+                                    f"so {sum(n for _, n in found)} entries were skipped", "not_counted"))
     if note and len(out.rows) > before:
         out.warnings.append(Problem(source, tab, "", note, "" if team else "team"))
     return bool(students)
 
 
-def parse_workbook(path: Path, teams: list[TeamInfo], today: date, out: ParsedLogs) -> None:
-    source = source_id(path)
+def parse_workbook(path: Path, name: Path, years: set[int], teams: list[TeamInfo], today: date, out: ParsedLogs) -> None:
+    """name: what the workbook is called, if that differs from the file."""
+    source = source_id(name)
     values, formulas = _open(path, data_only=True), _open(path)
     before = len(out.rows)
     tabs = Counter(team_key(clean(s.title)) for s in values.worksheets)
     if clash := [t for t, n in tabs.items() if n > 1]:
-        raise WorkbookError(f"{path.name} has tabs whose names differ only by spaces or hyphens: {', '.join(clash)}")
-    recognized = [_parse_tab(sheet, formulas[sheet.title], source, organization_from_filename(path), teams, today, out)
+        raise WorkbookError(f"{name.name} has tabs whose names differ only by spaces or hyphens: {', '.join(clash)}")
+    recognized = [_parse_tab(sheet, formulas[sheet.title], source, organization_from_filename(name), teams, years, today, out)
                   for sheet in values.worksheets]
     if not any(recognized):
-        raise WorkbookError(f"{path.name} does not look like a volunteer log")
+        raise WorkbookError(f"{name.name} does not look like a volunteer log")
     if len(out.rows) == before:
         out.warnings.append(Problem(source, "", "", "no hours have been entered in this workbook"))
     out.sources.append(source)
 
 
+def _read_all(logs: list[tuple[Path, Path, set[int]]], teams, today, out: ParsedLogs) -> ParsedLogs:
+    """logs: (file, name, years) for each workbook."""
+    if not logs:
+        raise WorkbookError("No volunteer logs found")
+    repeated = [s for s, n in Counter(source_id(name) for _, name, _ in logs).items() if n > 1]
+    if repeated:
+        raise WorkbookError(f"More than one copy of: {', '.join(repeated)}. Keep only the latest, or give them different names.")
+    for path, name, years in logs:
+        parse_workbook(path, name, years, teams, today or date.today(), out)
+    return out
+
+
+def parse_logs(folder: Path, logs: list, teams: list[TeamInfo], today: date | None = None) -> ParsedLogs:
+    """Read the logs that google.download_logs() saved."""
+    return _read_all([(folder / f"{log.google_id}.xlsx", Path(f"{log.name}.xlsx"), {log.year}) for log in logs if log.status == "read"],
+                     teams, today, ParsedLogs())
+
+
 def parse_folder(folder: Path, teams: list[TeamInfo], today: date | None = None) -> ParsedLogs:
-    """teams: the valid teams, from the portal."""
-    today = today or date.today()
+    """Read workbooks downloaded by hand. A year in the file name says which dates to expect."""
     out = ParsedLogs()
-    files = sorted(p for p in folder.iterdir()
-                   if p.suffix.lower() in (".xlsx", ".xls") and not p.name.startswith("~"))
     logs = []
-    for path in files:
+    for path in sorted(p for p in folder.iterdir() if p.suffix.lower() in (".xlsx", ".xls") and not p.name.startswith("~")):
         if re.search("teams info|master list", path.name, re.IGNORECASE):  # now managed in the portal
             out.ignored_files.append(path.name)
         elif path.suffix.lower() == ".xls":
             raise WorkbookError(f"{path.name} is the old .xls format; save it as .xlsx")
         else:
-            logs.append(path)
-    if not logs:
-        raise WorkbookError(f"No volunteer logs found in {folder}")
-    repeated = [s for s, n in Counter(map(source_id, logs)).items() if n > 1]
-    if repeated:
-        raise WorkbookError(f"More than one copy of: {', '.join(repeated)}. Keep only the latest.")
-    for path in logs:
-        parse_workbook(path, teams, today, out)
-    return out
+            logs.append((path, path, set(map(int, re.findall(r"20\d{2}", path.stem)))))
+    return _read_all(logs, teams, today, out)

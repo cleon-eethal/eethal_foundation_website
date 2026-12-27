@@ -2,6 +2,7 @@
 
 import { HttpError, type Env } from "./http.ts";
 import { organizations, teams } from "./teams.ts";
+import { years } from "./years.ts";
 import { volunteers } from "./volunteers.ts";
 
 const PAGE_SIZE = 200;
@@ -87,7 +88,7 @@ async function entries(env: Env, params: URLSearchParams) {
 async function issues(env: Env, params: URLSearchParams) {
   const { where, values } = filters(params, ISSUE_FILTERS);
   const { results } = await env.DB.prepare(
-    `SELECT i.kind, i.message, i.source, i.tab, i.cell
+    `SELECT i.kind, i.message, i.source, i.tab, i.cell, (SELECT google_id FROM logs WHERE source = i.source LIMIT 1) AS google_id
      FROM issues i LEFT JOIN team_list t ON t.id = i.team_id ${where} ORDER BY i.source, i.id`,
   ).bind(...values).all();
   return { issues: results };
@@ -104,9 +105,10 @@ export default {
       if (request.method !== "GET" && (request.headers.get("Origin") !== url.origin || request.headers.get("Content-Type") !== "application/json")) {
         return json({ error: "Not allowed" }, 403);
       }
-      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
+      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations|years)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
       if (kind === "volunteers") return json(await volunteers(env, request, id, who));
       if (kind === "teams") return json(await teams(env, request, id));
+      if (kind === "years") return json(await years(env, request, id));
       if (kind === "organizations") return json(await organizations(env, request, id));
       if (request.method !== "GET") return json({ error: "Not allowed" }, 405);
       switch (url.pathname) {

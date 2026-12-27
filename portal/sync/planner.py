@@ -2,10 +2,11 @@
 
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from .checks import find_issues
-from .parser import HourRow, ParsedLogs, Problem
+from .google import Log
+from .parser import HourRow, ParsedLogs, Problem, WorkbookError
 
 STATE_QUERIES = {
     "people": "SELECT id, name, name_key FROM people",
@@ -13,6 +14,8 @@ STATE_QUERIES = {
     "hours": "SELECT row_key, source, tab, cell, person_id, team_id, service_date, minutes FROM hours",
     "issues": "SELECT source, tab, cell, kind, message, team_id, service_date FROM issues ORDER BY id",
     "volunteers": "SELECT name FROM volunteers ORDER BY name_key",  # names only, never emails
+    "years": "SELECT year, folder_id FROM years WHERE active = 1 ORDER BY year",
+    "logs": "SELECT google_id, year, name, source, status, note FROM logs ORDER BY google_id",
 }
 
 
@@ -24,6 +27,8 @@ class Plan:
     unchanged: int = 0
     new_people: list[str] = field(default_factory=list)
     issues: list[Problem] = field(default_factory=list)
+    renamed: list[tuple[str, str]] = field(default_factory=list)
+    logs: list[Log] = field(default_factory=list)
     large_removals: list[str] = field(default_factory=list)
     statements: list[str] = field(default_factory=list)
 
@@ -55,10 +60,54 @@ def new_id() -> str:
     return uuid.uuid4().hex
 
 
-def build_plan(parsed: ParsedLogs, state: dict[str, list[dict]], now: str) -> Plan:
+def compare_logs(found: list[Log], state: dict[str, list[dict]]) -> tuple[list[Log], list[tuple[str, str]]]:
+    """Work out what to store about the logs, and which were renamed.
+
+    A log whose hours are stored but that can no longer be read is kept, with a
+    note, so its hours are never lost by moving a file.
+    """
+    stored = {row["google_id"]: Log(**row) for row in state["logs"]}
+    active = {year["year"] for year in state["years"]}
+    reading = {log.source for log in found if log.status == "read"}
+    logs, renamed = [], []
+    for log in found:
+        old = stored.get(log.google_id)
+        if log.status == "read" and old and old.source and old.source != log.source:
+            renamed.append((old.source, log.source))
+        elif log.status == "skipped" and old and old.source and old.source not in reading:
+            log = replace(log, source=old.source)
+        logs.append(log)
+    ids = {log.google_id for log in found}
+    for old in stored.values():
+        if old.google_id not in ids and old.year in active and old.source and old.source not in reading:
+            logs.append(replace(old, status="missing", note="It is not in the year's folder"))
+    return sorted(logs, key=lambda log: log.google_id), renamed
+
+
+def build_plan(parsed: ParsedLogs, state: dict[str, list[dict]], now: str, found: list[Log] | None = None) -> Plan:
+    """found: the logs in Google Drive, or None when reading downloaded files."""
     plan = Plan()
     setup: list[str] = []
     changes: list[str] = []
+    state = {**state, "hours": [dict(h) for h in state["hours"]]}
+    lost = []
+    if found is not None:
+        plan.logs, plan.renamed = compare_logs(found, state)
+        lost = [Problem(log.source, "", "", f"{log.name} is no longer read. {log.note}", "log") for log in plan.logs if log.source and log.status != "read"]
+        if [asdict(log) for log in plan.logs] != [log for log in state["logs"] if log["year"] in {y["year"] for y in state["years"]}]:
+            years = ", ".join(str(y["year"]) for y in state["years"])
+            ids = ", ".join(literal(log.google_id) for log in plan.logs)
+            setup.append(f"DELETE FROM logs WHERE year IN ({years}) OR google_id IN ({ids});")
+            setup += [insert("logs", **asdict(log)) for log in plan.logs]
+    sources = {h["source"] for h in state["hours"]}
+    for old, new in plan.renamed:
+        if new in sources:
+            raise WorkbookError(f"'{old}' was renamed to '{new}', but another log already used that name. Choose a different name")
+        setup.append(f"UPDATE hours SET source = {literal(new)}, row_key = {literal(new)} || substr(row_key, {len(old) + 1}) WHERE source = {literal(old)};")
+        setup.append(f"DELETE FROM issues WHERE source = {literal(old)};")
+        for hour in state["hours"]:
+            if hour["source"] == old:
+                hour.update(source=new, row_key=new + hour["row_key"][len(old):])
     people = {p["name_key"]: p["id"] for p in state["people"]}
     names = {p["id"]: p["name"] for p in state["people"]}
     hours = {h["row_key"]: h for h in state["hours"]}
@@ -106,12 +155,12 @@ def build_plan(parsed: ParsedLogs, state: dict[str, list[dict]], now: str) -> Pl
         changes.append("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM hours);")
 
     other_names = {names[h["person_id"]] for h in hours.values() if h["source"] not in parsed.sources}
-    plan.issues = find_issues(parsed, other_names, [v["name"] for v in state["volunteers"]])
+    plan.issues = lost + find_issues(parsed, other_names, [v["name"] for v in state["volunteers"]])
     tab_teams = {(row.source, row.tab): row.team_id for row in parsed.rows}
     issues = [dict(source=p.source, tab=p.tab, cell=p.cell, kind=p.kind, message=p.message,
                    team_id=tab_teams.get((p.source, p.tab)), service_date=p.date) for p in plan.issues]
-    if issues != [i for i in state["issues"] if i["source"] in parsed.sources]:
-        setup.insert(0, f"DELETE FROM issues WHERE source IN ({', '.join(map(literal, parsed.sources))});")
+    if issues != [i for i in state["issues"] if i["source"] in parsed.sources or i["kind"] == "log"]:
+        setup.insert(0, f"DELETE FROM issues WHERE source IN ({', '.join(map(literal, parsed.sources))}) OR kind = 'log';")
         changes += [insert("issues", **issue) for issue in issues]
 
     if setup or changes:

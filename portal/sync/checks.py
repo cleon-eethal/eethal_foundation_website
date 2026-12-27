@@ -14,6 +14,7 @@ from .parser import HourRow, ParsedLogs, Problem, name_key
 # Kinds in the order they are shown, most serious first.
 KINDS = {
     "not_counted": "NOT COUNTED: fix these in the spreadsheet",
+    "log": "Logs that were not found",
     "double": "Possibly counted twice",
     "name": "Names to check",
     "minutes": "Unusual minutes",

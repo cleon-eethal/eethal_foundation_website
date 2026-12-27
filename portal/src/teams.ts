@@ -39,12 +39,12 @@ function required(value: unknown, label: string): string {
 }
 
 /** Run one change, turning database rules into messages an admin can act on. */
-async function run(statement: D1PreparedStatement, inUse: string): Promise<void> {
+export async function run(statement: D1PreparedStatement, inUse: string, duplicate = "That name is already on the list"): Promise<void> {
   try {
     const { meta } = await statement.run();
     if (!meta.changes) throw new HttpError("That is no longer on the list", 404);
   } catch (error) {
-    if (/UNIQUE constraint failed/.test(String(error))) throw new HttpError("That name is already on the list", 409);
+    if (/(UNIQUE|PRIMARY KEY) constraint failed/.test(String(error))) throw new HttpError(duplicate, 409);
     if (/FOREIGN KEY constraint failed/.test(String(error))) throw new HttpError(inUse, 409);
     throw error;
   }

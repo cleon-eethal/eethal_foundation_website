@@ -21,14 +21,20 @@ cd portal && npm install && npm run db:migrate
 
 ## Sync hours
 
-1. Download the volunteer logs as `.xlsx` into one folder outside this repository. Keep only the latest copy of each.
-2. Preview. This saves nothing:
+```sh
+venv/bin/python portal/sync_to_db.py --from-google            # preview, saves nothing
+venv/bin/python portal/sync_to_db.py --from-google --apply    # save
+```
 
-   ```sh
-   venv/bin/python portal/sync_to_db.py --input-dir ~/volunteer-logs/2026
-   ```
+This reads the Google Drive folder of every year that is switched on under **Manage > Years**, including subfolders. Every Google Sheet with "volunteer log" in its name is synced, except copies ("Copy of ..."). Access is read-only, and the downloaded files are deleted when it finishes.
 
-3. Fix anything listed under **NOT COUNTED** in the spreadsheet, download it again, then add `--apply` to save.
+It signs in with a Google service account. Share each year's folder with that account as Viewer, and say where its key is in `~/.config/eethal/sync.json`, outside this repository. **Never put the key in this repository.**
+
+```json
+{"key_file": "/path/to/service-account-key.json"}
+```
+
+To use downloaded `.xlsx` files instead, put the latest copy of each log in one folder outside this repository and use `--input-dir FOLDER`.
 
 Names in the logs are checked against the portal's volunteer info. A Master List or Teams Info file in the folder is skipped.
 
@@ -76,7 +82,9 @@ Open <http://localhost:8787/portal/>. It needs Hugo 0.154.2. The page works only
 - After a sync, the database holds exactly what the spreadsheets say. An entry that can no longer be read stops counting until it is fixed.
 - If more than 10% of a workbook (and more than 5 entries) disappears, the sync stops until you pass `--allow-removals`.
 - Only the workbooks in the folder are compared, so syncing 2026 leaves 2025 alone.
-- Renaming a workbook makes it look new and would count its hours twice. Keep file names the same.
+- A log keeps its hours when it is renamed in Google Drive. With `--input-dir` a renamed file looks new and would count its hours twice, so keep file names the same.
+- If a log is moved or deleted, its hours are kept as last read, and it is listed under **To fix**.
+- Dates from another year are not counted. The year comes from **Manage > Years**, or from the file name with `--input-dir`.
 - Text such as "Absent" or "No class" is treated as a comment. Clear units such as "30 mins" or "1 hr 15 min" are read as minutes and listed for checking. Anything unclear, such as "30 mins late" or "1:30", is reported as NOT COUNTED.
 - Different spellings of a name count as different people.
 - Anything that looks wrong is listed by the preview and on the portal's **To fix** tab, with its workbook, tab and cell. The checks are in `sync/checks.py`. The list is rebuilt on every sync, so fixed items disappear.

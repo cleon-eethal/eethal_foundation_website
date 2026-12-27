@@ -2,6 +2,7 @@
 
 import { LINK, button, el, field, get, hours, input, select, table } from "./ui.ts";
 import { showTeams } from "./teams.ts";
+import { newTabLink, sheetAddress, showYears } from "./years.ts";
 import { showVolunteers } from "./volunteers.ts";
 
 interface Sums { entries: number; minutes: number | null; first: string | null; last: string | null }
@@ -13,19 +14,20 @@ interface Entry {
   date: string; person_id: string; name: string; organization: string; team: string; activity: string;
   minutes: number; source: string; tab: string; cell: string;
 }
-interface Issue { kind: string; message: string; source: string; tab: string; cell: string }
-type View = "people" | "teams" | "entries" | "issues" | "info" | "manage";
+interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
+type View = "people" | "teams" | "entries" | "issues" | "info" | "manage" | "years";
 
 /** The two halves of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
   { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["issues", "To fix"]] },
-  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"]] },
+  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["years", "Years"]] },
 ];
 const sectionOf = (view: View) => SECTIONS.find(({ tabs }) => tabs.some(([name]) => name === view))!;
 
 /** What each kind of issue means and what to do, most serious first. Kinds come from portal/sync/checks.py. */
 const ISSUE_KINDS: [kind: string, title: string, advice: string][] = [
   ["not_counted", "Not counted", "These hours are missing from every report until the cell is fixed. Enter minutes as a plain number, such as 60."],
+  ["log", "Logs that were not found", "These hours are kept as they were last read, and no longer updated. Move the log back into the year's folder, or turn that year off under Manage > Years."],
   ["double", "Possibly counted twice", "If it is a repeat, clear one of them. If there really were two sessions, leave it."],
   ["name", "Names to check", "Use one spelling everywhere, so a student's hours stay together. Correct the log, or the volunteer info under Manage, whichever is wrong."],
   ["minutes", "Unusual minutes", "Check for a typing mistake. If the number is right, leave it."],
@@ -52,7 +54,7 @@ function issueList(issues: Issue[]): HTMLElement[] {
       return found.length ? [el("section", "border-t border-gray-200 pt-4",
         el("h2", "px-4 text-lg font-semibold text-gray-900", `${title} (${found.length})`),
         el("p", "px-4 pb-3 text-sm text-gray-600", advice),
-        table(["Workbook", "Tab", "Cell", "What to check"], found.map((i) => [i.source, i.tab, i.cell, i.message])))] : [];
+        table(["Workbook", "Tab", "Cell", "What to check"], found.map((i) => [i.google_id ? newTabLink(i.source, sheetAddress(i.google_id)) : i.source, i.tab, i.cell, i.message])))] : [];
     }),
   ];
 }
@@ -116,7 +118,7 @@ async function start(): Promise<void> {
       const page = el("div");
       results.replaceChildren(page);
       try {
-        await (state.view === "info" ? showVolunteers(page) : showTeams(page, () => void loadTeams()));
+        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : showTeams(page, () => void loadTeams()));
       } catch (error) {
         page.replaceChildren(el("p", "p-6 text-red-700", (error as Error).message));
       }

@@ -1,8 +1,10 @@
 """All names here are made up."""
 
+import re
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from openpyxl import Workbook
@@ -11,7 +13,8 @@ import sync_to_db
 from make_sample_data import make_sample, teams_sql, write_log
 from sync.checks import find_issues
 from sync.database import DatabaseError, WranglerDatabase
-from sync.parser import TeamInfo, WorkbookError, match_team, organization_from_filename, parse_folder, read_minutes, source_id
+from sync.google import FILES, FOLDER, SHEET, XLSX, download_logs, read_config
+from sync.parser import TeamInfo, WorkbookError, match_team, organization_from_filename, parse_folder, parse_logs, read_minutes, source_id
 from sync.planner import STATE_QUERIES, build_plan, insert
 
 TODAY = date(2025, 12, 31)
@@ -326,6 +329,125 @@ def test_issues_are_saved_and_cleared_when_fixed(folder, db):
     log(folder, ["Asha Demo", "Ravi Demo"], (D1, 60, 60))
     sync(folder, db)
     assert saved() == []
+
+
+# --- Google Sheets ---
+
+class FakeGoogle:
+    """Answers like the Drive API. files: {id: (name, type, folder id, content)}."""
+
+    def __init__(self, files):
+        self.files = files
+
+    def get(self, url, params, timeout):
+        reply = lambda status=200, content=b"", **data: SimpleNamespace(status_code=status, content=content, json=lambda: data)
+        if url == FILES:
+            parent = re.match("'(.+?)' in parents", params["q"])[1]
+            inside = [dict(id=i, name=f[0], mimeType=f[1]) for i, f in self.files.items() if f[2] == parent]
+            start = int(params.get("pageToken", 0))  # two at a time, to test paging
+            return reply(files=inside[start:start + 2], **({"nextPageToken": str(start + 2)} if inside[start + 2:] else {}))
+        file_id, _, export = url.removeprefix(FILES + "/").partition("/")
+        if file_id not in self.files:
+            return reply(404)
+        return reply(content=self.files[file_id][3]) if export else reply(mimeType=self.files[file_id][1])
+
+
+@pytest.fixture
+def drive(folder, tmp_path, db):
+    """A 2025 folder with one log in a subfolder, and a way to sync it."""
+    db.execute("INSERT INTO years VALUES (2025, 'f2025', 1)")
+    log(folder, ["Asha Demo"], (D1, 60))
+    google = FakeGoogle({"f2025": ("2025", FOLDER, None, b""), "sub": ("Sheets", FOLDER, "f2025", b""),
+                         "log1": (" NORTH VOLUNTEER LOG -  2025", SHEET, "sub", (folder / LOG).read_bytes())})
+
+    def run():
+        state = {k: [dict(r) for r in db.execute(q)] for k, q in STATE_QUERIES.items()}
+        out = tmp_path / "out"
+        out.mkdir(exist_ok=True)
+        logs = download_logs(google, state["years"], out)
+        parsed = parse_logs(out, logs, [TeamInfo(**t) for t in state["teams"]], TODAY)
+        plan = build_plan(parsed, state, "2025-12-31 00:00:00", logs)
+        db.executescript("PRAGMA foreign_keys = ON;" + "\n".join(plan.statements))
+        return plan
+
+    google.sync = run
+    return google
+
+
+def statuses(db):
+    return [tuple(r) for r in db.execute("SELECT google_id, status, source FROM logs ORDER BY google_id")]
+
+
+def test_reads_a_years_folder(drive, db):
+    content = drive.files["log1"][3]
+    drive.files |= {"copy": ("Copy of NORTH VOLUNTEER LOG - 2025", SHEET, "f2025", content), "other": ("Teams Info", SHEET, "f2025", b""),
+                    "excel": ("SOUTH Volunteer Log", XLSX, "f2025", content), "doc": ("volunteer log notes", "application/pdf", "f2025", b"")}
+    drive.sync()
+    assert total(db) == 60
+    assert statuses(db) == [("copy", "skipped", None), ("excel", "skipped", None), ("log1", "read", "NORTH VOLUNTEER LOG - 2025"), ("other", "skipped", None)]
+    assert not drive.sync().has_changes
+
+
+def test_hours_synced_from_files_are_recognized(drive, folder, db):
+    sync(folder, db)
+    plan = drive.sync()
+    assert (plan.added, plan.removed, total(db)) == ([], [], 60)
+
+
+def test_a_renamed_log_keeps_its_hours(drive, db):
+    drive.sync()
+    drive.files["log1"] = ("2025 'North' Volunteer Log", *drive.files["log1"][1:])
+    plan = drive.sync()
+    assert plan.renamed == [("NORTH VOLUNTEER LOG - 2025", "2025 'NORTH' VOLUNTEER LOG")]
+    assert (plan.added, plan.removed, total(db)) == ([], [], 60)
+    assert not drive.sync().has_changes
+
+
+def test_a_log_that_disappears_keeps_its_hours_and_is_flagged(drive, db):
+    drive.files["log2"] = ("SOUTH VOLUNTEER LOG - 2025", *drive.files["log1"][1:])
+    drive.sync()
+    moved = drive.files.pop("log1")
+    plan = drive.sync()
+    assert [p.kind for p in plan.issues] == ["log"] and "NORTH" in messages(plan)
+    assert total(db) == 120 and not drive.sync().has_changes
+    drive.files["log1"] = moved
+    assert messages(drive.sync()) == "" and total(db) == 120
+    drive.files["log1"] = ("North hours", *moved[1:])  # no longer named like a log
+    assert [p.kind for p in drive.sync().issues] == ["log"] and total(db) == 120
+    drive.files["log1"] = moved
+    drive.sync()
+    # Replaced by a new sheet with the same name: simply the new version of that log.
+    drive.files["log3"] = drive.files.pop("log1")
+    assert messages(drive.sync()) == "" and total(db) == 120
+
+
+def test_a_year_that_is_off_is_left_alone(drive, folder, db):
+    drive.sync()
+    db.executescript("UPDATE years SET active = 0; INSERT INTO years VALUES (2026, 'f2026', 1);")
+    log(folder, ["Asha Demo"], (D1, 60), (D2, 60), (datetime(2026, 1, 4), 30), name="NORTH VOLUNTEER LOG - 2026.xlsx")
+    drive.files |= {"f2026": ("2026", FOLDER, None, b""), "log26": ("NORTH VOLUNTEER LOG", SHEET, "f2026", (folder / "NORTH VOLUNTEER LOG - 2026.xlsx").read_bytes())}
+    del drive.files["log1"]
+    plan = drive.sync()
+    assert total(db) == 90  # 60 kept from 2025, and only the 2026 row of the new log
+    assert "2 rows from 3 to 4 have 2025 dates, but this log is for 2026, so 2 entries were skipped" in messages(plan)
+    assert [s[:2] for s in statuses(db)] == [("log1", "read"), ("log26", "read")]
+
+
+def test_a_folder_that_is_not_shared_stops_the_sync(drive, db):
+    drive.sync()
+    del drive.files["sub"], drive.files["f2025"]
+    with pytest.raises(WorkbookError, match="2025 folder.*shared with the service account"):
+        drive.sync()
+    assert total(db) == 60
+
+
+def test_google_settings_are_checked(tmp_path):
+    config = tmp_path / "sync.json"
+    with pytest.raises(WorkbookError, match="Google settings"):
+        read_config(config)
+    config.write_text('{"key_file": "/nope.json"}')
+    with pytest.raises(WorkbookError, match="key file not found"):
+        read_config(config)
 
 
 # --- the real command, against a real local D1 database ---

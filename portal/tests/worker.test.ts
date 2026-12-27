@@ -206,3 +206,25 @@ test("hours without a valid team are still reported", async () => {
   assert.deepEqual([totals.minutes, totals.teams, teams.length, teams.reduce((n: number, t: any) => n + t.minutes, 0)], [160, 2, 3, 160]);
   assert.equal((await body("/api/entries?from=2025-03-01")).entries[0].team, null);
 });
+
+test("manage years", async () => {
+  const folder = (id: string) => `https://drive.google.com/drive/u/0/folders/${id}?usp=sharing`;
+  const status = async (method: string, path: string, data: unknown = {}) => (await change(method, path, data)).status;
+  assert.equal(await status("POST", "years", { year: 2025, folder: folder("abcdefghij_1"), active: true }), 200);
+  assert.equal(await status("POST", "years", { year: 2025, folder: folder("abcdefghij_2"), active: true }), 409);
+  assert.equal(await status("POST", "years", { year: 2026, folder: folder("abcdefghij_1"), active: true }), 409);
+  for (const bad of ["abcdefghij", "http://drive.google.com/drive/folders/abcdefghij", "https://evil.example/https://drive.google.com/folders/abcdefghij", "https://docs.google.com/spreadsheets/d/abcdefghij", ""]) {
+    assert.equal(await status("POST", "years", { year: 2026, folder: bad, active: true }), 400, bad);
+  }
+  assert.equal(await status("POST", "years", { year: "2026", folder: folder("abcdefghij_3"), active: true }), 400);
+  assert.equal(await status("PUT", "years/2025", { folder: folder("abcdefghij_4"), active: false }), 200);
+  assert.equal(await status("PUT", "years/2030", { folder: folder("abcdefghij_5"), active: false }), 404);
+  await proxy.env.DB.prepare("INSERT INTO logs VALUES ('g1', 2025, 'Log', 'LOG', 'read', '')").run();
+  const { years, logs } = await body("/api/years");
+  assert.deepEqual(years, [{ year: 2025, folder_id: "abcdefghij_4", active: 0 }]);
+  assert.deepEqual(logs.map((l: any) => [l.name, l.entries]), [["Log", 5]]);
+  assert.equal((await body("/api/issues")).issues[0].google_id, "g1");
+  assert.equal(await status("DELETE", "years/2025"), 200);
+  assert.deepEqual((await body("/api/years")).logs, []);
+  assert.ok((await body("/api/report")).totals.minutes > 0); // hours are kept
+});
