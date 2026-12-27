@@ -1,11 +1,8 @@
-/** API behind /portal/. Every other address is a static Hugo page. */
+/** API behind /portal/. Hours are read-only; volunteers, teams and organizations can be edited. Every other address is a static Hugo page. */
 
-export interface Env {
-  DB: D1Database;
-  ASSETS: Fetcher;
-  /** Set only by dev.sh. Never set this on a deployed site. */
-  LOCAL_ADMIN?: string;
-}
+import { HttpError, type Env } from "./http.ts";
+import { organizations, teams } from "./teams.ts";
+import { volunteers } from "./volunteers.ts";
 
 const PAGE_SIZE = 200;
 
@@ -22,35 +19,44 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 }
 
-class BadRequest extends Error {}
-
-const FROM = `FROM effective_hours h
+const FROM = `FROM hours h
   JOIN people p ON p.id = h.person_id
-  JOIN teams t ON t.id = h.team_id`;
+  LEFT JOIN team_list t ON t.id = h.team_id`;
 
-function filters(params: URLSearchParams): { where: string; values: string[] } {
+const HOUR_FILTERS = {
+  from: "h.service_date >= ?",
+  to: "h.service_date <= ?",
+  team: "h.team_id = ?",
+  activity: "t.activity = ?",
+  person: "h.person_id = ?",
+  q: "instr(lower(p.name), lower(?)) > 0",
+};
+// Some issues, such as a misspelled name, are not about one date.
+const ISSUE_FILTERS = {
+  from: "(i.service_date IS NULL OR i.service_date >= ?)",
+  to: "(i.service_date IS NULL OR i.service_date <= ?)",
+  team: "i.team_id = ?",
+  activity: "t.activity = ?",
+  q: "instr(lower(i.message), lower(?)) > 0",
+};
+
+function filters(params: URLSearchParams, allowed: Record<string, string> = HOUR_FILTERS): { where: string; values: string[] } {
   const clauses: string[] = [];
   const values: string[] = [];
-  const add = (name: string, clause: string) => {
+  for (const [name, clause] of Object.entries(allowed)) {
     const value = params.get(name)?.trim();
-    if (!value) return;
-    if ((name === "from" || name === "to") && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new BadRequest("Dates must be YYYY-MM-DD");
+    if (!value) continue;
+    if ((name === "from" || name === "to") && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new HttpError("Dates must be YYYY-MM-DD");
     clauses.push(clause);
     values.push(value);
-  };
-  add("from", "h.service_date >= ?");
-  add("to", "h.service_date <= ?");
-  add("team", "h.team_id = ?");
-  add("activity", "t.activity = ?");
-  add("person", "h.person_id = ?");
-  add("q", "instr(lower(p.name), lower(?)) > 0");
+  }
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", values };
 }
 
 async function options(env: Env) {
   const [teams, runs] = await env.DB.batch([
-    env.DB.prepare("SELECT id, organization, name, activity FROM teams ORDER BY organization, name"),
-    env.DB.prepare("SELECT created_at FROM import_runs ORDER BY created_at DESC LIMIT 1"),
+    env.DB.prepare("SELECT id, organization, name, activity FROM team_list ORDER BY organization, name"),
+    env.DB.prepare("SELECT created_at FROM sync_runs ORDER BY created_at DESC LIMIT 1"),
   ]);
   return { teams: teams.results, lastSync: (runs.results[0] as { created_at: string } | undefined)?.created_at ?? null };
 }
@@ -60,8 +66,8 @@ async function report(env: Env, params: URLSearchParams) {
   const sums = "count(*) AS entries, sum(h.minutes) AS minutes, min(h.service_date) AS first, max(h.service_date) AS last";
   const [totals, people, teams] = await env.DB.batch([
     env.DB.prepare(`SELECT ${sums}, count(DISTINCT h.person_id) AS people, count(DISTINCT h.team_id) AS teams ${FROM} ${where}`).bind(...values),
-    env.DB.prepare(`SELECT p.id, p.name, group_concat(DISTINCT t.name) AS teams, ${sums} ${FROM} ${where} GROUP BY p.id ORDER BY minutes DESC, p.name`).bind(...values),
-    env.DB.prepare(`SELECT t.id, t.organization, t.name, t.activity, count(DISTINCT h.person_id) AS people, ${sums} ${FROM} ${where} GROUP BY t.id ORDER BY t.organization, t.name`).bind(...values),
+    env.DB.prepare(`SELECT p.id, p.name, coalesce(group_concat(DISTINCT t.name), '') AS teams, ${sums} ${FROM} ${where} GROUP BY p.id ORDER BY minutes DESC, p.name`).bind(...values),
+    env.DB.prepare(`SELECT t.id, t.organization, t.name, t.activity, count(DISTINCT h.person_id) AS people, ${sums} ${FROM} ${where} GROUP BY h.team_id ORDER BY t.organization, t.name`).bind(...values),
   ]);
   return { totals: totals.results[0], people: people.results, teams: teams.results };
 }
@@ -69,31 +75,49 @@ async function report(env: Env, params: URLSearchParams) {
 async function entries(env: Env, params: URLSearchParams) {
   const { where, values } = filters(params);
   const page = Number(params.get("page") ?? 0);
-  if (!Number.isInteger(page) || page < 0) throw new BadRequest("Bad page number");
+  if (!Number.isInteger(page) || page < 0) throw new HttpError("Bad page number");
   const { results } = await env.DB.prepare(
-    `SELECT h.id, h.origin, h.service_date AS date, h.person_id, p.name, t.organization, t.name AS team, t.activity,
-       h.minutes, h.corrected, h.needs_review, i.source, i.tab, i.cell
-     ${FROM} LEFT JOIN imported_hours i ON i.row_key = h.id
-     ${where} ORDER BY h.service_date DESC, p.name, h.id LIMIT ? OFFSET ?`,
+    `SELECT h.service_date AS date, h.person_id, p.name, t.organization, t.name AS team, t.activity,
+       h.minutes, h.source, h.tab, h.cell
+     ${FROM} ${where} ORDER BY h.service_date DESC, p.name, h.row_key LIMIT ? OFFSET ?`,
   ).bind(...values, PAGE_SIZE + 1, page * PAGE_SIZE).all();
   return { entries: results.slice(0, PAGE_SIZE), more: results.length > PAGE_SIZE };
+}
+
+async function issues(env: Env, params: URLSearchParams) {
+  const { where, values } = filters(params, ISSUE_FILTERS);
+  const { results } = await env.DB.prepare(
+    `SELECT i.kind, i.message, i.source, i.tab, i.cell
+     FROM issues i LEFT JOIN team_list t ON t.id = i.team_id ${where} ORDER BY i.source, i.id`,
+  ).bind(...values).all();
+  return { issues: results };
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-    if (!admin(request, env)) return json({ error: "Not signed in" }, 403);
-    if (request.method !== "GET") return json({ error: "Not allowed" }, 405);
+    const who = admin(request, env);
+    if (!who) return json({ error: "Not signed in" }, 403);
     try {
+      // Another website open in the same browser must not be able to send changes.
+      if (request.method !== "GET" && (request.headers.get("Origin") !== url.origin || request.headers.get("Content-Type") !== "application/json")) {
+        return json({ error: "Not allowed" }, 403);
+      }
+      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
+      if (kind === "volunteers") return json(await volunteers(env, request, id, who));
+      if (kind === "teams") return json(await teams(env, request, id));
+      if (kind === "organizations") return json(await organizations(env, request, id));
+      if (request.method !== "GET") return json({ error: "Not allowed" }, 405);
       switch (url.pathname) {
         case "/api/options": return json(await options(env));
         case "/api/report": return json(await report(env, url.searchParams));
         case "/api/entries": return json(await entries(env, url.searchParams));
+        case "/api/issues": return json(await issues(env, url.searchParams));
         default: return json({ error: "Not found" }, 404);
       }
     } catch (error) {
-      if (error instanceof BadRequest) return json({ error: error.message }, 400);
+      if (error instanceof HttpError) return json({ error: error.message }, error.status);
       console.error(error);
       return json({ error: "Something went wrong" }, 500);
     }

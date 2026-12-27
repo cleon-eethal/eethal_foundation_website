@@ -19,6 +19,7 @@ HUGO=$(command -v hugo || echo "$HOME/.local/hugo-0.154.2/hugo")
 (cd .. && exec "$HUGO" -D --quiet --watch -d portal/.site) &
 trap 'kill $! 2>/dev/null || true' EXIT
 
+CI=1 npx wrangler d1 migrations apply eethal-portal --local --persist-to "$STATE" >/dev/null
 echo "Using database: portal/$STATE"
 echo "Open http://localhost:8787/portal/"
 npx wrangler dev --ip 127.0.0.1 --port 8787 --assets .site --persist-to "$STATE" --var LOCAL_ADMIN:local-developer

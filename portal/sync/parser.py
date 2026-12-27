@@ -31,11 +31,16 @@ class WorkbookError(Exception):
 
 @dataclass(frozen=True)
 class Problem:
-    where: str
+    source: str
+    tab: str
+    cell: str
     message: str
-    # Set when the cell belongs to a known student and date. An hour already in
-    # the database under this key is kept instead of being treated as deleted.
-    row_key: str | None = None
+    kind: str = ""  # one of checks.KINDS, or "" if nobody needs to fix it
+    date: str | None = None
+
+    @property
+    def where(self) -> str:
+        return " / ".join(part for part in (self.source, f"{self.tab} {self.cell}".strip()) if part)
 
 
 @dataclass(frozen=True)
@@ -46,17 +51,14 @@ class HourRow:
     cell: str
     name: str
     name_key: str
-    organization: str
-    org_key: str
-    team: str
-    team_key: str
-    activity: str
+    team_id: str | None  # None if the tab is not a valid team
     date: str
     minutes: float
 
 
 @dataclass(frozen=True)
 class TeamInfo:
+    id: str
     organization: str
     team: str
     activity: str
@@ -91,10 +93,6 @@ def team_key(name: str) -> str:
     return re.sub(r"[\s\-]+", "", name.upper())
 
 
-def _team_words(name: str) -> list[str]:
-    return re.findall(r"[^\W\d_]+|\d+", name.upper())
-
-
 def source_id(path: Path) -> str:
     """Workbook identity, stable across downloads: 'LATS log (1).xlsx' == 'LATS log.xlsx'."""
     return org_key(re.sub(r"\s*\(\d+\)$", "", path.stem))
@@ -114,54 +112,21 @@ def _open(path: Path, **options):
         raise WorkbookError(f"Could not open {path.name}: {error}") from error
 
 
-def load_teams_info(path: Path) -> list[TeamInfo]:
-    book = _open(path, data_only=True)
-    rows = book.worksheets[0].iter_rows(values_only=True)
-    header = [clean(v) if v is not None else "" for v in next(rows, ())]
-    wanted = ("Organization Name", "Team", "Activity")
-    if missing := [column for column in wanted if column not in header]:
-        raise WorkbookError(f"{path.name} is missing columns: {', '.join(missing)}")
-    columns = [header.index(column) for column in wanted]
-    teams: dict[tuple[str, str], TeamInfo] = {}
-    for row in rows:
-        org, team, activity = (clean(row[i]) if row[i] is not None else "" for i in columns)
-        if org and team:
-            teams.setdefault((org_key(org), team_key(team)), TeamInfo(org, team, activity or "Unknown"))
-    if not teams:
-        raise WorkbookError(f"{path.name} lists no teams")
-    return list(teams.values())
+def match_team(tab: str, organization: str, teams: list[TeamInfo]) -> tuple[TeamInfo | None, str | None]:
+    """Find a tab's team on the portal's list, preferring the workbook's own organization.
 
-
-def match_team(tab: str, organization: str, teams: list[TeamInfo]) -> tuple[TeamInfo, str | None]:
-    """Find a tab's team, preferring the workbook's own organization.
-
-    Returns the team and a warning if the match was not exact. Ambiguous matches
-    are reported as Unknown rather than guessed.
+    Returns the team and a note if there is something to say. Names must match,
+    apart from capitals, spaces and hyphens: a guess could credit the wrong team.
     """
-    own = [t for t in teams if org_key(t.organization) == org_key(organization)]
-    words = _team_words(tab)
-
-    def exact(candidates):
-        return [t for t in candidates if team_key(t.team) == team_key(tab)]
-
-    def partial(candidates):
-        # Whole words only, so "Team 1" does not match "Team 10".
-        def contains(big, small):
-            return bool(small) and any(big[i:i + len(small)] == small for i in range(len(big) - len(small) + 1))
-        return [t for t in candidates
-                if contains(words, _team_words(t.team)) or contains(_team_words(t.team), words)]
-
-    for candidates, matcher in ((own, exact), (own, partial), (teams, exact), (teams, partial)):
-        found = matcher(candidates)
-        if len(found) == 1:
-            team = found[0]
-            if candidates is own and matcher is exact:
-                return team, None
-            return team, f"matched to team '{team.team}' in '{team.organization}'; please check"
-        if found:
-            options = ", ".join(f"{t.organization}/{t.team}" for t in found)
-            return TeamInfo(organization, tab, "Unknown"), f"could be any of {options}; left as Unknown"
-    return TeamInfo(organization, tab, "Unknown"), "not in Teams Info; activity left as Unknown"
+    named = [t for t in teams if team_key(t.team) == team_key(tab)]
+    own = [t for t in named if org_key(t.organization) == org_key(organization)]
+    if own:
+        return own[0], None
+    if len(named) == 1:
+        return named[0], f"matched to team '{named[0].team}' in '{named[0].organization}'"
+    if named:
+        return None, f"'{tab}' is a team in {', '.join(t.organization for t in named)}, but '{organization}' in the file name is none of them"
+    return None, f"'{tab}' is not a team in the portal"
 
 
 def read_date(value) -> date | None:
@@ -201,6 +166,10 @@ def is_comment(value) -> bool:
     return isinstance(value, str) and read_minutes(value) is None and not value.strip()[:1].isdigit()
 
 
+def is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def is_blank(value) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
@@ -208,10 +177,9 @@ def is_blank(value) -> bool:
 def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedLogs) -> bool:
     """Read one tab. Returns whether it has the volunteer log layout."""
     tab = clean(sheet.title)
-    where = f"{source} / {tab}"
     grid = [list(row) for row in sheet.iter_rows(values_only=True)]
     if len(grid) < 3:
-        out.warnings.append(Problem(where, "tab has no data rows, skipped"))
+        out.warnings.append(Problem(source, tab, "", "tab has no data rows, skipped"))
         return len(grid) == 2 and any(not is_blank(v) for v in grid[1][1:])
 
     students: list[tuple[int, str]] = []
@@ -228,17 +196,25 @@ def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedL
             in_metadata = True
         elif in_metadata:
             if has_minutes:
-                out.problems.append(Problem(f"{where} {letter}2", f"column '{clean(header)}' is after the notes columns, so its numbers were not read"))
+                out.problems.append(Problem(source, tab, f"{letter}2", f"column '{clean(header)}' is after the notes columns, so its numbers were not read", "not_counted"))
         elif name_key(header).rstrip(":") != "date":
             students.append((column, clean(header).title()))
     if not students and not unnamed:
-        out.warnings.append(Problem(where, "no student names in row 2, skipped"))
+        out.warnings.append(Problem(source, tab, "", "no student names in row 2, skipped"))
         return False
     for column in unnamed:
-        out.problems.append(Problem(f"{where} {get_column_letter(column + 1)}2", "numbers in a column with no student name"))
+        out.problems.append(Problem(source, tab, f"{get_column_letter(column + 1)}2", "numbers in a column with no student name", "not_counted"))
     for name, count in Counter(name for _, name in students).items():
         if count > 1:
-            out.warnings.append(Problem(where, f"'{name}' has {count} columns; all of them are counted"))
+            out.warnings.append(Problem(source, tab, "", f"'{name}' has {count} columns; all of them are counted", "double"))
+
+    for column, name in students:
+        # Row 1 normally adds up the column in hours. Text cells are left out, as SUM does.
+        shown, *cells = (row[column] for row in (grid[0], *grid[2:]))
+        minutes = sum(v for v in cells if is_number(v))
+        if is_number(shown) and min(abs(shown - minutes / 60), abs(shown - minutes)) > 0.02:
+            out.warnings.append(Problem(source, tab, f"{get_column_letter(column + 1)}1",
+                                        f"total for {name} shows {shown:.2f} hours, but the entries add up to {minutes / 60:.2f}", "total"))
 
     team, note = match_team(tab, organization, teams)
     before = len(out.rows)
@@ -251,10 +227,10 @@ def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedL
             if is_blank(value):
                 formula = formulas[cell].value
                 if isinstance(formula, str) and formula.startswith("="):
-                    out.problems.append(Problem(f"{where} {cell}", f"formula for {name} has no saved result; re-download the file"))
+                    out.problems.append(Problem(source, tab, cell, f"formula for {name} has no saved result; re-download the file", "not_counted"))
                 continue
             if is_comment(value):
-                out.comments.append(Problem(f"{where} {cell}", clean(value)))
+                out.comments.append(Problem(source, tab, cell, clean(value)))
             elif read_minutes(value) != 0:
                 filled.append((name, cell, value))
         if not filled:
@@ -262,13 +238,13 @@ def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedL
         day = read_date(row[0])
         if day is None or not EARLIEST_YEAR <= day.year <= today.year + 1:
             shown = "missing" if is_blank(row[0]) else f"not usable ({row[0]!r})"
-            out.problems.append(Problem(f"{where} A{index}", f"date is {shown}, so {len(filled)} entries on this row were skipped"))
+            out.problems.append(Problem(source, tab, f"A{index}", f"date is {shown}, so {len(filled)} entries on this row were skipped", "not_counted"))
             continue
         if day > today:
-            out.warnings.append(Problem(f"{where} A{index}", f"date {day} is in the future"))
+            out.warnings.append(Problem(source, tab, f"A{index}", f"date {day} is in the future", "date", day.isoformat()))
         years = re.findall(r"20\d{2}", source)
         if years and str(day.year) not in years:
-            out.warnings.append(Problem(f"{where} A{index}", f"date {day} does not match the year in the file name"))
+            out.warnings.append(Problem(source, tab, f"A{index}", f"date {day} does not match the year in the file name", "date", day.isoformat()))
 
         for name, cell, value in filled:
             base = "|".join((source, team_key(tab), name_key(name), day.isoformat()))
@@ -276,17 +252,14 @@ def _parse_tab(sheet, formulas, source, organization, teams, today, out: ParsedL
             key = f"{base}|{seen[base]}"
             minutes = read_minutes(value)
             if minutes is None:
-                out.problems.append(Problem(f"{where} {cell}", f"{value!r} for {name} is not a number of minutes", key))
+                out.problems.append(Problem(source, tab, cell, f"{value!r} for {name} is not a number of minutes", "not_counted", day.isoformat()))
                 continue
             if has_units(value):
-                out.interpreted.append(Problem(f"{where} {cell}", f"{clean(value)!r} for {name} read as {minutes:g} minutes"))
-            if minutes < 10 or minutes > 720:
-                out.warnings.append(Problem(f"{where} {cell}", f"{minutes:g} minutes for {name} looks unusual"))
+                out.interpreted.append(Problem(source, tab, cell, f"{clean(value)!r} for {name} read as {minutes:g} minutes; the total in the sheet leaves it out", "text", day.isoformat()))
             out.rows.append(HourRow(
-                key, source, tab, cell, name, name_key(name), team.organization, org_key(team.organization),
-                team.team, team_key(team.team), team.activity, day.isoformat(), minutes))
+                key, source, tab, cell, name, name_key(name), team and team.id, day.isoformat(), minutes))
     if note and len(out.rows) > before:
-        out.warnings.append(Problem(where, note))
+        out.warnings.append(Problem(source, tab, "", note, "" if team else "team"))
     return bool(students)
 
 
@@ -302,23 +275,19 @@ def parse_workbook(path: Path, teams: list[TeamInfo], today: date, out: ParsedLo
     if not any(recognized):
         raise WorkbookError(f"{path.name} does not look like a volunteer log")
     if len(out.rows) == before:
-        out.warnings.append(Problem(source, "no hours have been entered in this workbook"))
+        out.warnings.append(Problem(source, "", "", "no hours have been entered in this workbook"))
     out.sources.append(source)
 
 
-def parse_folder(folder: Path, teams_info: Path | None = None, today: date | None = None) -> ParsedLogs:
+def parse_folder(folder: Path, teams: list[TeamInfo], today: date | None = None) -> ParsedLogs:
+    """teams: the valid teams, from the portal."""
     today = today or date.today()
     out = ParsedLogs()
     files = sorted(p for p in folder.iterdir()
                    if p.suffix.lower() in (".xlsx", ".xls") and not p.name.startswith("~"))
-    infos = [p for p in files if "teams info" in p.name.lower()]
-    if teams_info is None:
-        if len(infos) != 1:
-            raise WorkbookError(f"Expected one Teams Info file in {folder}, found {len(infos)}; choose one with --teams-info")
-        teams_info = infos[0]
     logs = []
     for path in files:
-        if path in infos or path.resolve() == teams_info.resolve() or "master list" in path.name.lower():
+        if re.search("teams info|master list", path.name, re.IGNORECASE):  # now managed in the portal
             out.ignored_files.append(path.name)
         elif path.suffix.lower() == ".xls":
             raise WorkbookError(f"{path.name} is the old .xls format; save it as .xlsx")
@@ -329,7 +298,6 @@ def parse_folder(folder: Path, teams_info: Path | None = None, today: date | Non
     repeated = [s for s, n in Counter(map(source_id, logs)).items() if n > 1]
     if repeated:
         raise WorkbookError(f"More than one copy of: {', '.join(repeated)}. Keep only the latest.")
-    teams = load_teams_info(teams_info)
     for path in logs:
         parse_workbook(path, teams, today, out)
     return out

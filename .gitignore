@@ -26,3 +26,6 @@ __pycache__/
 .dev.vars*
 .env*
 venv/
+
+# Written by Hugo when it builds the portal script
+/assets/jsconfig.json

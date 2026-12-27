@@ -13,8 +13,9 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sync.checks import KINDS
 from sync.database import DatabaseError, WranglerDatabase
-from sync.parser import ParsedLogs, WorkbookError, parse_folder
+from sync.parser import ParsedLogs, TeamInfo, WorkbookError, parse_folder
 from sync.planner import STATE_QUERIES, Plan, build_plan
 
 
@@ -34,29 +35,24 @@ def show(parsed: ParsedLogs, plan: Plan, verbose: bool) -> None:
           f"{sum(r.minutes for r in parsed.rows) / 60:,.2f} hours")
     section("Files not read as volunteer logs", parsed.ignored_files, limit)
     # Problems mean missing hours, so they are never shortened.
-    section("SKIPPED: fix these in the spreadsheet", [f"{p.where}: {p.message}" for p in parsed.problems], None)
-    section("Please check", [f"{p.where}: {p.message}" for p in parsed.warnings], limit)
-    section("Text read as minutes, please check", [f"{p.where}: {p.message}" for p in parsed.interpreted], limit)
+    for kind, title in KINDS.items():
+        section(title, [f"{p.where}: {p.message}" for p in plan.issues if p.kind == kind], None if kind == "not_counted" else limit)
+    section("Notes", [f"{p.where}: {p.message}" for p in parsed.warnings if not p.kind], limit)
     comments = Counter(p.message.lower() for p in parsed.comments)
     section("Text read as comments, not hours", [f"{text!r} x{n}" for text, n in comments.most_common()], limit)
     section("New people", sorted(plan.new_people), limit)
-    section("Possibly the same person", [f"{a} / {b}" for a, b in plan.similar_names], limit)
     added = Counter((r.source, r.tab) for r in plan.added)
     section("New hours by tab", [f"{s} / {t}: {n} entries" for (s, t), n in added.items()], limit)
     section("Changed", [f"{r.name}, {r.date}: {note}" for r, note in plan.changed], limit)
     section("Removed from the spreadsheet",
-            [f"{h['source_name']}, {h['service_date']}, {h['minutes']:g} minutes ({h['source']} / {h['tab']})" for h in plan.removed], limit)
-    section("Corrected in the portal, please review (the correction still counts)", plan.corrected, limit)
+            [f"{h['name']}, {h['service_date']}, {h['minutes']:g} minutes ({h['source']} / {h['tab']})" for h in plan.removed], limit)
     print(f"\nSummary: {len(plan.added)} new, {len(plan.changed)} changed, {len(plan.removed)} removed, "
-          f"{plan.unchanged} unchanged, {len(parsed.problems)} problems")
-    if plan.kept:
-        print(f"{plan.kept} stored entries were left as they were because their cell can no longer be read.")
+          f"{plan.unchanged} unchanged, {len(parsed.problems)} problems, {len(plan.issues)} things to fix or check")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input-dir", type=Path, required=True, help="folder of volunteer log .xlsx files")
-    parser.add_argument("--teams-info", type=Path, help="Teams Info workbook (default: the one in the folder)")
     parser.add_argument("--target", choices=("local", "remote"), default="local", help="database to use (default: local)")
     parser.add_argument("--persist-to", type=Path, help="folder for the local database (used by tests)")
     parser.add_argument("--apply", action="store_true", help="save the changes after showing them")
@@ -69,9 +65,10 @@ def main(argv: list[str] | None = None) -> int:
         if not args.input_dir.is_dir():
             raise WorkbookError(f"Folder not found: {args.input_dir}")
         database = WranglerDatabase(args.target, args.persist_to)
-        parsed = parse_folder(args.input_dir, args.teams_info)
+        state = database.read(STATE_QUERIES)
+        parsed = parse_folder(args.input_dir, [TeamInfo(**team) for team in state["teams"]])
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-        plan = build_plan(parsed, database.read(STATE_QUERIES), now)
+        plan = build_plan(parsed, state, now)
         show(parsed, plan, args.verbose)
 
         if plan.large_removals and not args.allow_removals:
