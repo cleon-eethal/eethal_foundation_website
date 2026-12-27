@@ -355,6 +355,18 @@ test("only listed Google accounts can sign in", async () => {
   assert.equal((await visit("/auth/other")).status, 404);
 });
 
+test("the header can ask whether someone is signed in", async () => {
+  const status = async (cookie = "") => (await visit("/auth/status", { cookie })).json();
+  const signedOut = { signedIn: false, canSignOut: false };
+  assert.deepEqual(await status(), signedOut);
+  assert.deepEqual(await status("__Host-portal-session=made-up"), signedOut);
+  const cookie = cookieFrom(await signIn("asha@example.com"), "portal-session");
+  assert.deepEqual(await status(cookie), { signedIn: true, canSignOut: true }); // and nothing about who
+  await visit("/auth/logout", { method: "POST", cookie });
+  assert.deepEqual(await status(cookie), signedOut);
+  assert.deepEqual(await body("/auth/status"), { signedIn: true, canSignOut: false }); // the laptop's stand-in
+});
+
 test("sessions end on sign-out, after a week, and when an admin is removed", async () => {
   const works = async (cookie: string) => (await visit("/api/report", { cookie })).status === 200;
   const enter = async (email: string) => cookieFrom(await signIn(email), "portal-session");

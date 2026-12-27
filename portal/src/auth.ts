@@ -103,12 +103,20 @@ async function logout(request: Request, url: URL, env: Env): Promise<Response> {
   return Response.json({}, { headers: { "Set-Cookie": setCookie(url, "portal-session", "", 0), "Cache-Control": "no-store" } });
 }
 
-/** /auth/login, /auth/callback and /auth/logout. */
+/** For the site header. Anyone may ask, so it says nothing about who is signed in. */
+async function status(request: Request, env: Env): Promise<Response> {
+  const who = await admin(request, env);
+  // The laptop's stand-in admin never signed in, so cannot sign out.
+  return Response.json({ signedIn: who !== null, canSignOut: who !== null && who !== env.LOCAL_ADMIN }, { headers: { "Cache-Control": "no-store" } });
+}
+
+/** /auth/login, /auth/callback, /auth/logout and /auth/status. */
 export async function auth(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.protocol === "http:" && !isLocal(url)) return redirect(url.href.replace("http:", "https:"));
   if (request.method === "GET" && url.pathname === "/auth/login") return login(url, env);
   if (request.method === "GET" && url.pathname === "/auth/callback") return callback(request, url, env);
+  if (request.method === "GET" && url.pathname === "/auth/status") return status(request, env);
   if (request.method === "POST" && url.pathname === "/auth/logout") return logout(request, url, env);
   throw new HttpError("Not found", 404);
 }
