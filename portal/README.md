@@ -38,7 +38,7 @@ To use downloaded `.xlsx` files instead, put the latest copy of each log in one 
 
 Names in the logs are checked against the portal's volunteer info. A Master List or Teams Info file in the folder is skipped.
 
-Running it twice does not count hours twice. It uses the local database unless `--target remote` is given; the remote database does not exist yet.
+Running it twice does not count hours twice. It uses the local database unless `--target remote` is given, which means production.
 
 To try it with made-up data:
 
@@ -114,7 +114,7 @@ Code goes up from the laptop. Real data is edited in production and copied down.
 - To undo a release, run `npx wrangler rollback`. It does not undo changes to the database structure, so make those in a way the previous version can live with, such as adding a column.
 - Cloudflare can also return the database to an earlier moment: `npx wrangler d1 time-travel`.
 - Backups hold students' names and emails. They stay on this computer, and are not deleted for you.
-- **Production does not exist yet.** Until its `database_id` is in `wrangler.jsonc`, these commands refuse to touch it.
+- **Production holds made-up data until launch.** Until then, the laptop has the only copy of the real volunteer details.
 
 ## Rules
 

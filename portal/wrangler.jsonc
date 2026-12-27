@@ -16,8 +16,7 @@
     {
       "binding": "DB",
       "database_name": "eethal-portal",
-      // Placeholder until the production database is created.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "db6f4827-cc4d-4bf1-acaf-55b220f432ae",
       // Names the database files on a laptop. Changing it would make them look empty.
       "preview_database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
