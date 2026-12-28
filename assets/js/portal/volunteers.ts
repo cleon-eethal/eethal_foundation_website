@@ -1,14 +1,11 @@
 /** Manage > Volunteer info. */
 
-import { readFile, toCsv, type Details, type UploadRow } from "./spreadsheet.ts";
+import { VOLUNTEERS, toCsv, type Details } from "./spreadsheet.ts";
 import { getTeams } from "./teams.ts";
-import { Editor, LINK, PRIMARY, SECONDARY, button, el, field, get, hours, input, select, send, table } from "./ui.ts";
+import { uploader } from "./upload.ts";
+import { Editor, LINK, PRIMARY, SECONDARY, button, download, el, field, get, hours, input, select, send, table } from "./ui.ts";
 
 type Volunteer = Details & { id: string; team_id: string | null; minutes: number | null };
-interface Preview {
-  saved: boolean; added: string[]; changed: { name: string; changes: string[] }[]; unchanged: number; absent: number;
-  problems: { row: number; message: string }[];
-}
 
 const people = (n: number) => `${n} ${n === 1 ? "volunteer" : "volunteers"}`;
 
@@ -55,51 +52,8 @@ export async function showVolunteers(root: HTMLElement): Promise<void> {
       } : undefined);
   }
 
-  function preview(file: string, rows: UploadRow[], ignored: string[], result: Preview): void {
-    const lines = (title: string, items: string[]) => (items.length ? [
-      el("h3", "mt-3 text-sm font-semibold text-gray-900", `${title} (${items.length})`),
-      el("ul", "max-h-60 list-disc overflow-y-auto pl-5 text-sm text-gray-700", ...items.map((item) => el("li", "", item)))] : []);
-    const total = result.added.length + result.changed.length;
-    const error = editor.errorLine();
-    const save = button(`Save ${people(total)}`, PRIMARY, () => void editor.attempt(save, error, async () => {
-      const saved = await send<Preview>("POST", "volunteers/upload", { rows, apply: true });
-      if (!saved.saved) return preview(file, rows, ignored, saved); // something changed since the preview
-      await done(`Saved ${saved.added.length} new and ${saved.changed.length} changed.`);
-    }));
-    editor.open(`Check before saving: ${file}`,
-      el("p", "text-sm text-gray-700", `${result.added.length} new, ${result.changed.length} changed, ${result.unchanged} the same. `
-        + (result.absent ? `${people(result.absent)} not in this file will be left as they are. ` : "") + "Nothing is saved yet."),
-      ...lines("Fix these rows in the file, then upload it again", result.problems.map((p) => `Row ${p.row}: ${p.message}`)),
-      ...lines("New", result.added),
-      ...lines("Changed", result.changed.map((c) => `${c.name}: ${c.changes.join("; ")}`)),
-      ...lines("Columns not used", ignored),
-      error,
-      el("div", "mt-4 flex gap-3", ...(total && !result.problems.length ? [save] : []), editor.cancel()));
-  }
-
-  const picker = input("file");
-  picker.accept = ".xlsx,.csv";
-  picker.className = "hidden";
-  picker.setAttribute("aria-label", "Spreadsheet of volunteers");
-  picker.addEventListener("change", async () => {
-    const file = picker.files?.[0];
-    if (!file) return;
-    try {
-      const { rows, ignored } = await readFile(file);
-      preview(file.name, rows, ignored, await send<Preview>("POST", "volunteers/upload", { rows, apply: false }));
-    } catch (reason) {
-      editor.open("Could not use that file", el("p", "text-sm text-red-700", (reason as Error).message), el("div", "mt-4", editor.cancel()));
-    }
-    picker.value = ""; // so the same file can be chosen again after a fix
-  });
-
-  function download(): void {
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([toCsv(volunteers)], { type: "text/csv" }));
-    link.download = `volunteers-${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  }
+  const picker = uploader(editor, VOLUNTEERS, "volunteers/upload", people, done);
+  const save = () => download(new Blob([toCsv(volunteers)], { type: "text/csv" }), `volunteers-${new Date().toISOString().slice(0, 10)}.csv`);
 
   function draw(): void {
     const words = search.value.toLowerCase().trim();
@@ -115,6 +69,6 @@ export async function showVolunteers(root: HTMLElement): Promise<void> {
   await load();
   root.replaceChildren(
     el("div", "flex flex-wrap items-end gap-3 p-4", field("Search volunteer info", search), button("Add a volunteer", PRIMARY, () => edit(null)),
-      button("Upload spreadsheet", SECONDARY, () => picker.click()), picker, button("Download list", SECONDARY, download)),
+      button("Upload spreadsheet", SECONDARY, () => picker.click()), picker, button("Download list", SECONDARY, save)),
     editor.message, editor.panel, list);
 }

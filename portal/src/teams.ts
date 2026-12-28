@@ -1,6 +1,6 @@
 /** The list of valid organizations and teams. Hours and volunteers can only use teams on it. */
 
-import { HttpError, readBody, readText, type Env } from "./http.ts";
+import { HttpError, readBody, readEmails, readText, type Env } from "./http.ts";
 
 export interface Team { id: string; name: string; name_key: string; activity: string; organization_id: string; organization: string; organization_key: string }
 
@@ -24,7 +24,7 @@ export function findTeam(teams: Team[], organization: string, team: string): Tea
 async function list(env: Env) {
   const [organizations, teams] = await env.DB.batch([
     env.DB.prepare("SELECT id, name FROM organizations ORDER BY name"),
-    env.DB.prepare(`SELECT id, organization_id, organization, name, activity,
+    env.DB.prepare(`SELECT id, organization_id, organization, name, activity, (SELECT cc_emails FROM teams WHERE teams.id = t.id) AS cc_emails,
         (SELECT count(*) FROM volunteers v WHERE v.team_id = t.id) AS volunteers,
         (SELECT count(*) FROM hours h WHERE h.team_id = t.id) AS entries
       FROM team_list t ORDER BY organization, name`),
@@ -64,9 +64,55 @@ export async function organizations(env: Env, request: Request, id: string | nul
   return {};
 }
 
+const MAX_ROWS = 500;
+
+/**
+ * Set who is copied on each team's emails, from a spreadsheet. Teams must already
+ * be on the list. Blank cells and teams not in the file are left as they are.
+ * Nothing is saved unless apply is true and every row is usable.
+ */
+async function uploadContacts(env: Env, request: Request) {
+  const { rows, apply } = await readBody(request);
+  if (!Array.isArray(rows) || !rows.length) throw new HttpError("The file has no teams");
+  if (rows.length > MAX_ROWS) throw new HttpError(`Upload at most ${MAX_ROWS} teams at a time`);
+  const teams = await allTeams(env);
+  const stored = new Map((await env.DB.prepare("SELECT id, cc_emails FROM teams").all<{ id: string; cc_emails: string }>()).results.map((t) => [t.id, t.cc_emails]));
+  const seen = new Map<string, number>();
+  const changed: { name: string; changes: string[] }[] = [];
+  const problems: { row: number; message: string }[] = [];
+  const toSave: { id: string; cc_emails: string }[] = [];
+  let unchanged = 0;
+  for (const [index, input] of rows.entries()) {
+    const row = Number.isInteger(input?.row) ? input.row : index + 2;
+    try {
+      const team = findTeam(teams, readText(input?.organization ?? "", "Organization"), readText(input?.team ?? "", "Team"));
+      if (seen.has(team.id)) throw new HttpError(`${team.name} is also on row ${seen.get(team.id)}`);
+      seen.set(team.id, row);
+      const emails = readEmails(`${readText(input.class_teachers ?? "", "Class teachers", 1000)} ${readText(input.cc_emails ?? "", "Emails to copy", 1000)}`, "Emails to copy");
+      const old = stored.get(team.id) ?? "";
+      if (!emails || emails === old) {
+        unchanged++;
+        continue;
+      }
+      changed.push({ name: `${team.organization} / ${team.name}`, changes: [`${old || "blank"} → ${emails}`] });
+      toSave.push({ id: team.id, cc_emails: emails });
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      problems.push({ row, message: error.message });
+    }
+  }
+  const saved = apply === true && !problems.length;
+  if (saved && toSave.length) {
+    await env.DB.prepare(`UPDATE teams SET cc_emails = (SELECT value ->> 'cc_emails' FROM json_each(?1) WHERE value ->> 'id' = teams.id)
+      WHERE id IN (SELECT value ->> 'id' FROM json_each(?1))`).bind(JSON.stringify(toSave)).run();
+  }
+  return { saved, added: [], changed, unchanged, absent: teams.length - seen.size, problems };
+}
+
 export async function teams(env: Env, request: Request, id: string | null): Promise<unknown> {
   const { method } = request;
   if (!id && method === "GET") return list(env);
+  if (id === "upload" && method === "POST") return uploadContacts(env, request);
   if (id && method === "DELETE") {
     await run(env.DB.prepare("DELETE FROM teams WHERE id = ?").bind(id), "This team still has volunteers or hours, so it cannot be deleted");
     return {};
@@ -76,8 +122,9 @@ export async function teams(env: Env, request: Request, id: string | null): Prom
   const name = required(body?.name, "Team name");
   const key = teamKey(name);
   if (!key) throw new HttpError("Team name needs letters or numbers");
-  const values = [required(body.organization_id, "Organization"), name, key, required(body.activity, "Activity"), id ?? crypto.randomUUID()];
-  await run(env.DB.prepare(id ? "UPDATE teams SET organization_id = ?, name = ?, name_key = ?, activity = ? WHERE id = ?"
-    : "INSERT INTO teams (organization_id, name, name_key, activity, id) VALUES (?, ?, ?, ?, ?)").bind(...values), "Choose an organization from the list");
+  const values = [required(body.organization_id, "Organization"), name, key, required(body.activity, "Activity"),
+    body.cc_emails === undefined ? null : readEmails(body.cc_emails, "Emails to copy"), id ?? crypto.randomUUID()];
+  await run(env.DB.prepare(id ? "UPDATE teams SET organization_id = ?, name = ?, name_key = ?, activity = ?, cc_emails = coalesce(?, cc_emails) WHERE id = ?"
+    : "INSERT INTO teams (organization_id, name, name_key, activity, cc_emails, id) VALUES (?, ?, ?, ?, coalesce(?, ''), ?)").bind(...values), "Choose an organization from the list");
   return {};
 }

@@ -2,6 +2,7 @@
 
 import { admins } from "./admins.ts";
 import { admin, auth } from "./auth.ts";
+import { designs } from "./designs.ts";
 import { HttpError, isLocal, type Env } from "./http.ts";
 import { organizations, teams } from "./teams.ts";
 import { years } from "./years.ts";
@@ -77,6 +78,19 @@ async function charts(env: Env, params: URLSearchParams) {
   return { rows: results };
 }
 
+/** Everything one volunteer did in a period, oldest first, for their report and certificates. */
+async function person(env: Env, params: URLSearchParams) {
+  const id = params.get("person") ?? "";
+  const name = await env.DB.prepare("SELECT name FROM people WHERE id = ?").bind(id).first<string>("name");
+  if (!name) throw new HttpError("That volunteer has no hours", 404);
+  const { from, to, person } = HOUR_FILTERS;
+  const { where, values } = filters(params, { from, to, person });
+  const { results } = await env.DB.prepare(
+    `SELECT h.service_date AS date, t.organization, t.name AS team, t.activity, h.minutes ${FROM} ${where} ORDER BY h.service_date, t.organization, t.name, h.row_key`,
+  ).bind(...values).all();
+  return { name, entries: results };
+}
+
 const ENTRY_SORTS: Record<string, string[]> = {
   date: ["h.service_date"],
   name: ["p.name_key"],
@@ -130,11 +144,13 @@ export default {
       if (kind === "teams") return json(await teams(env, request, id));
       if (kind === "years") return json(await years(env, request, id));
       if (kind === "organizations") return json(await organizations(env, request, id));
+      if (url.pathname === "/api/designs") return json(await designs(env, request, who));
       if (request.method !== "GET") return json({ error: "Not allowed" }, 405);
       switch (url.pathname) {
         case "/api/options": return json(await options(env, request, who));
         case "/api/report": return json(await report(env, url.searchParams));
         case "/api/charts": return json(await charts(env, url.searchParams));
+        case "/api/person": return json(await person(env, url.searchParams));
         case "/api/entries": return json(await entries(env, url.searchParams));
         case "/api/issues": return json(await issues(env, url.searchParams));
         default: return json({ error: "Not found" }, 404);

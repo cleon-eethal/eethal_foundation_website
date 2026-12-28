@@ -40,7 +40,7 @@ def teams_sql(teams: list[tuple[str, str, str]]) -> str:
     for organization, team, activity in teams:
         key = organization.upper()
         lines.append(f"INSERT OR IGNORE INTO organizations VALUES ('{key}', '{organization}', '{key}');")
-        lines.append(f"INSERT OR IGNORE INTO teams SELECT '{key}/{team_key(team)}', id, '{team}', '{team_key(team)}', '{activity}' "
+        lines.append(f"INSERT OR IGNORE INTO teams (id, organization_id, name, name_key, activity) SELECT '{key}/{team_key(team)}', id, '{team}', '{team_key(team)}', '{activity}' "
                      f"FROM organizations WHERE name_key = '{key}';")
     return "\n".join(lines) + "\n"
 

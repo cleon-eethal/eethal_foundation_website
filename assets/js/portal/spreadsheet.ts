@@ -1,20 +1,21 @@
-/** Read volunteer details from an .xlsx or .csv file, and write them as .csv. Runs in the browser. */
+/** Read volunteer details or team contacts from an .xlsx or .csv file, and write volunteers as .csv. Runs in the browser. */
 
 export interface Details {
   name: string; student_email: string; parent_email: string; organization: string; team: string;
 }
-export type UploadRow = Partial<Details> & { row: number };
+export type Row<K extends string> = Partial<Record<K, string>> & { row: number };
 
-// Headings used for downloads.
-const HEADINGS: [keyof Details, string][] = [
-  ["name", "Student Name"], ["student_email", "Student's Email"], ["parent_email", "Parent email"],
-  ["team", "Team"], ["organization", "Organization"],
-];
+/** The columns a spreadsheet may have. The first heading for each is the usual one; capitals, spaces and punctuation do not matter. */
+export interface Sheet<K extends string> { needs: K; headings: [key: K, ...headings: string[]][] }
+export const VOLUNTEERS: Sheet<keyof Details> = { needs: "name", headings: [
+  ["name", "Student Name", "Name"], ["student_email", "Student's Email", "Student Email"], ["parent_email", "Parent email", "Parent's Email"],
+  ["team", "Team"], ["organization", "Organization", "Organization Name"],
+] };
+/** Both email columns are used, as one list. */
+export const CONTACTS: Sheet<"organization" | "team" | "class_teachers" | "cc_emails"> = { needs: "team", headings: [
+  ["organization", "Organization Name", "Organization"], ["team", "Team"], ["class_teachers", "Class teachers", "Class teacher"], ["cc_emails", "CC Email", "CC Emails"],
+] };
 const tidy = (heading: string) => heading.toLowerCase().replace(/[^\p{L}]/gu, "");
-const KNOWN = new Map<string, keyof Details>([
-  ...HEADINGS.map(([key, heading]) => [tidy(heading), key] as [string, keyof Details]),
-  ["name", "name"], ["studentemail", "student_email"], ["parentsemail", "parent_email"], ["organizationname", "organization"],
-]);
 
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [[""]];
@@ -35,23 +36,25 @@ export function parseCsv(text: string): string[][] {
 
 export function toCsv(volunteers: Details[]): string {
   const cell = (value: string) => (/[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value);
-  const lines = [HEADINGS.map(([, heading]) => heading), ...volunteers.map((v) => HEADINGS.map(([key]) => cell(v[key])))];
+  const lines = [VOLUNTEERS.headings.map(([, heading]) => heading), ...volunteers.map((v) => VOLUNTEERS.headings.map(([key]) => cell(v[key])))];
   return "\ufeff" + lines.map((line) => line.join(",") + "\r\n").join(""); // the mark makes Excel read Tamil correctly
 }
 
-/** Turn a grid with a heading row into volunteer details. Blank rows are skipped. */
-export function toRows(grid: string[][]): { rows: UploadRow[]; ignored: string[] } {
+/** Turn a grid with a heading row into rows. Blank rows are skipped. */
+export function toRows<K extends string>(grid: string[][], { needs, headings: known }: Sheet<K>): { rows: Row<K>[]; ignored: string[] } {
   const [headings = [], ...lines] = grid;
-  const columns = headings.map((heading) => KNOWN.get(tidy(heading)));
-  if (!columns.includes("name")) throw new Error("The first row needs a “Student Name” heading.");
+  const keys = new Map(known.flatMap(([key, ...names]) => names.map((name) => [tidy(name), key] as [string, K])));
+  const usual = (wanted: K) => known.find(([key]) => key === wanted)![1];
+  const columns = headings.map((heading) => keys.get(tidy(heading)));
+  if (!columns.includes(needs)) throw new Error(`The first row needs a “${usual(needs)}” heading.`);
   const repeated = columns.find((column, i) => column && columns.indexOf(column) !== i);
-  if (repeated) throw new Error(`Two columns look like “${HEADINGS.find(([key]) => key === repeated)![1]}”. Keep one.`);
-  const rows: UploadRow[] = [];
+  if (repeated) throw new Error(`Two columns look like “${usual(repeated)}”. Keep one.`);
+  const rows: Row<K>[] = [];
   lines.forEach((line, index) => {
-    const row: UploadRow = { row: index + 2 };
+    const row = { row: index + 2 } as Row<K>;
     columns.forEach((column, i) => {
       const value = (line[i] ?? "").trim();
-      if (column && value) row[column] = value;
+      if (column && value) (row as Record<string, unknown>)[column] = value;
     });
     if (Object.keys(row).length > 1) rows.push(row);
   });
@@ -109,9 +112,9 @@ async function readXlsx(buffer: ArrayBuffer): Promise<string[][]> {
   return Array.from(grid, (row) => Array.from(row ?? [], (value) => value ?? ""));
 }
 
-export async function readFile(file: File): Promise<{ rows: UploadRow[]; ignored: string[] }> {
+export async function readFile<K extends string>(file: File, sheet: Sheet<K>): Promise<{ rows: Row<K>[]; ignored: string[] }> {
   if (file.size > 5_000_000) throw new Error("That file is too large.");
-  if (/\.csv$/i.test(file.name)) return toRows(parseCsv(await file.text()));
+  if (/\.csv$/i.test(file.name)) return toRows(parseCsv(await file.text()), sheet);
   if (!/\.xlsx$/i.test(file.name)) throw new Error("Choose an .xlsx or .csv file.");
   let grid;
   try {
@@ -119,5 +122,5 @@ export async function readFile(file: File): Promise<{ rows: UploadRow[]; ignored
   } catch {
     throw new Error("Could not read that file. Try downloading it as .csv instead.");
   }
-  return toRows(grid);
+  return toRows(grid, sheet);
 }

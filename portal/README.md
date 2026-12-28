@@ -5,7 +5,7 @@ Copies volunteer hours from the Google Sheets logs into a Cloudflare D1 database
 There are two kinds of data:
 
 - **Hours come from the spreadsheets.** To fix an hour, a name in a log or a team, change the spreadsheet and sync again. Hours cannot be edited in the portal, and can be rebuilt from the spreadsheets at any time.
-- **Volunteer details, organizations and teams live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** `npm run backup` saves everything.
+- **Volunteer details, organizations, teams and certificate designs live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** `npm run backup` saves everything.
 
 **This repository is public.** Never commit spreadsheets, database files or real names. Tests and samples use made-up people.
 
@@ -74,6 +74,18 @@ Under **Manage > Volunteer info**, add or edit one volunteer, or upload an `.xls
 - Hours from a tab that matches no team are still counted, but without a team, and are listed under **To fix**.
 - After renaming a team, rename its tab in the Google Sheet too.
 - A team with volunteers or hours cannot be deleted, nor an organization with teams.
+
+- **Copied on emails** holds each team's class teachers and coordinators. Edit a team, or use **Upload teacher emails** with a file that has `Organization Name`, `Team`, and `Class teachers` or `CC Email` headings. Both email columns are kept as one list. Teams must match exactly, blank cells keep the stored value, and nothing is saved until you confirm.
+
+## Reports and certificates
+
+Under **Hours reports**, choose a period, click a volunteer, then **Report and certificates**. It covers all of that volunteer's teams and activities in the period, whatever the other filters say.
+
+- The report is a PDF with their total, hours by activity, and every session.
+- One activity earns that activity's certificate. Several earn one for everything together, then one each.
+- Both are made in the browser. Nothing is stored or sent.
+
+**Manage > Certificates** holds the blank designs: one for all activities together, and one for each activity. An activity without its own uses the first. They are landscape A4 images (2000 × 1414), and are kept in the database because this repository and the website are public. The name, hours and dates always go in the same places, set in `assets/js/portal/certificate-image.ts`.
 
 ## See the data in a browser
 

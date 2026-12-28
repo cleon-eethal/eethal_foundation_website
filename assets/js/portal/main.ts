@@ -4,7 +4,9 @@ import { ApiError, LINK, PRIMARY, button, el, field, get, hours, input, select, 
 import { showAdmins } from "./admins.ts";
 import { periodSize, type ChartRow } from "./chart-data.ts";
 import { charts, hideTip } from "./charts.ts";
+import { showDesigns } from "./designs.ts";
 import { PERIODS, periodDates } from "./periods.ts";
+import { personPage } from "./person.ts";
 import { nextSort, sortRows, type Sort } from "./sort.ts";
 import { showTeams } from "./teams.ts";
 import { newTabLink, sheetAddress, showYears } from "./years.ts";
@@ -20,7 +22,7 @@ interface Entry {
   minutes: number; source: string; tab: string; cell: string;
 }
 interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
-type View = "people" | "teams" | "entries" | "charts" | "issues" | "info" | "manage" | "years" | "admins";
+type View = "people" | "teams" | "entries" | "charts" | "issues" | "papers" | "info" | "manage" | "designs" | "years" | "admins";
 
 /** A table column. The cell shows the value unless it says otherwise. */
 interface Column<T> { id: string; title: string; value: (row: T) => string | number | null; cell?: (row: T) => Child; numeric?: boolean; largestFirst?: boolean }
@@ -35,9 +37,10 @@ const sumColumns: Column<Sums>[] = [
 /** The two halves of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
   { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["issues", "To fix"]] },
-  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["years", "Years"], ["admins", "Admins"]] },
+  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["designs", "Certificates"], ["years", "Years"], ["admins", "Admins"]] },
 ];
-const sectionOf = (view: View) => SECTIONS.find(({ tabs }) => tabs.some(([name]) => name === view))!;
+// "papers", one volunteer's report and certificates, is reached from their name and has no tab.
+const sectionOf = (view: View) => SECTIONS.find(({ tabs }) => tabs.some(([name]) => name === view)) ?? SECTIONS[0];
 
 /** What each kind of issue means and what to do, most serious first. Kinds come from portal/sync/checks.py. */
 const ISSUE_KINDS: [kind: string, title: string, advice: string][] = [
@@ -205,20 +208,24 @@ async function start(): Promise<void> {
       const page = el("div");
       results.replaceChildren(page);
       try {
-        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : state.view === "admins" ? showAdmins(page, user) : showTeams(page, () => void loadTeams()));
+        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : state.view === "designs" ? showDesigns(page) : state.view === "admins" ? showAdmins(page, user) : showTeams(page, () => void loadTeams()));
       } catch (error) {
         page.replaceChildren(el("p", "p-6 text-red-700", (error as Error).message));
       }
       return;
     }
-    const params = { q: search.value, team: team.value, activity: activity.value, from: from.value, to: to.value, person: state.person?.id ?? "" };
+    const person = state.person;
+    // Certificates always cover everything in the period, so only the dates apply to them.
+    const params: Record<string, string> = state.view === "papers" ? { from: from.value, to: to.value, person: person!.id } : { q: search.value, team: team.value, activity: activity.value, from: from.value, to: to.value, person: person?.id ?? "" };
     try {
       const [report, { issues }, list, chartRows] = await Promise.all([
         get<Report>("report", params),
-        get<{ issues: Issue[] }>("issues", params),
+        get<{ issues: Issue[] }>("issues", state.view === "papers" ? { from: from.value, to: to.value, q: person!.name } : params),
         state.view === "entries" ? get<{ entries: Entry[]; more: boolean }>("entries", { ...params, page: String(state.page), sort: sorts.entries.column, order: sorts.entries.descending ? "desc" : "asc" }) : null,
         state.view === "charts" ? get<{ rows: ChartRow[] }>("charts", { ...params, by: periodSize(from.value, to.value) }) : null,
       ]);
+      const papers = state.view === "papers" && request === latest
+        ? await personPage(person!, from.value, to.value, issues.length, () => { search.value = person!.name; team.value = activity.value = ""; show("issues"); }) : null;
       if (request !== latest) return; // a newer filter change is on its way
 
       const { totals } = report;
@@ -227,9 +234,11 @@ async function start(): Promise<void> {
 
       issueCount = issues.length;
       drawTabs();
-      if (state.person) tabs.append(button(`${state.person.name} ✕`, "rounded-full bg-eethal-100 px-3 py-1 text-sm text-eethal-600", () => show("entries")));
+      if (state.person) tabs.append(button(`${state.person.name} ✕`, "rounded-full bg-eethal-100 px-3 py-1 text-sm text-eethal-600", () => show("entries")),
+        button("Report and certificates", `rounded-md px-4 py-2 text-sm font-medium ${state.view === "papers" ? "bg-eethal-600 text-white" : "border border-eethal-600 bg-white text-eethal-600"}`, () => show("papers", person)));
 
-      if (state.view === "people") {
+      if (papers) results.replaceChildren(papers);
+      else if (state.view === "people") {
         results.replaceChildren(sortedTable("people", report.people, [
           { id: "name", title: "Name", value: (p) => p.name, cell: (p) => button(p.name, LINK, () => show("entries", p)) },
           { id: "teams", title: "Teams", value: (p) => p.teams.split(",").sort().join(", ") },

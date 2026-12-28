@@ -21,9 +21,9 @@ export class HttpError extends Error {
 
 const MAX_BODY = 1_000_000;
 
-export async function readBody(request: Request): Promise<any> {
+export async function readBody(request: Request, largest = MAX_BODY): Promise<any> {
   const text = await request.text();
-  if (text.length > MAX_BODY) throw new HttpError("That is too much data for one upload", 413);
+  if (text.length > largest) throw new HttpError("That is too much data for one upload", 413);
   try {
     return JSON.parse(text);
   } catch {
@@ -32,10 +32,10 @@ export async function readBody(request: Request): Promise<any> {
 }
 
 /** Tidy one typed value, or throw if it is unusable. */
-export function readText(value: unknown, label: string): string {
+export function readText(value: unknown, label: string, longest = 200): string {
   if (typeof value !== "string") throw new HttpError(`${label} must be text`);
   const text = value.normalize("NFC").replace(/\s+/g, " ").trim();
-  if (text.length > 200) throw new HttpError(`${label} is too long`);
+  if (text.length > longest) throw new HttpError(`${label} is too long`);
   // Spreadsheet programs would run these as formulas when a download is opened.
   if (/^[=+\-@]/.test(text)) throw new HttpError(`${label} cannot start with ${text[0]}`);
   return text;
@@ -46,4 +46,14 @@ export function readEmail(value: unknown, label: string): string {
   const text = readText(value, label);
   if (text && !/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(text)) throw new HttpError(`${label} is not one valid address`);
   return text;
+}
+
+/** Any number of email addresses, separated by commas, semicolons or spaces. Gives them back as "a@b.org, c@d.org". */
+export function readEmails(value: unknown, label: string): string {
+  const found = new Map<string, string>();
+  for (const part of readText(value, label, 1000).split(/[,;\s]+/)) {
+    const email = readEmail(part, `${label}: “${part}”`);
+    if (email && !found.has(email.toLowerCase())) found.set(email.toLowerCase(), email);
+  }
+  return [...found.values()].join(", ");
 }

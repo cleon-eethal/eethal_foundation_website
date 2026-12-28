@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { getPlatformProxy } from "wrangler";
 import { allPeriods, histogram, niceStep, periodSize, ticks } from "../../assets/js/portal/chart-data.ts";
+import { byActivity, earned, fileName, monthYear } from "../../assets/js/portal/certificates.ts";
+import { reportPdf } from "../../assets/js/portal/report-pdf.ts";
 import { periodDates } from "../../assets/js/portal/periods.ts";
 import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
-import { parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
+import { CONTACTS, VOLUNTEERS, parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
 import worker from "../src/worker.ts";
 
 const here = import.meta.dirname;
@@ -20,7 +22,7 @@ before(async () => {
     .map((file) => readFileSync(join(here, "../migrations", file), "utf8").replace(/^\s*--.*$/gm, "")).join("\n");
   const seed = `
     INSERT INTO organizations VALUES ('o1','NORTH','NORTH'), ('o2','SOUTH','SOUTH');
-    INSERT INTO teams VALUES ('t1','o1','One','ONE','Translation'), ('t2','o2','Two','TWO','Spoken English');
+    INSERT INTO teams (id, organization_id, name, name_key, activity) VALUES ('t1','o1','One','ONE','Translation'), ('t2','o2','Two','TWO','Spoken English');
     INSERT INTO people VALUES ('p1','Asha Demo','asha demo'), ('p2','Ravi 100% Demo','ravi 100% demo');
     INSERT INTO hours VALUES
       ('k1','LOG','One','B3','p1','t1','2025-01-05',60),
@@ -183,13 +185,87 @@ test("a large upload is one statement", async () => {
 });
 
 test("spreadsheet files", () => {
-  const { rows, ignored } = toRows(parseCsv('\ufeffStudent Name,Student’s Email,Shirt,Certificate\r\n"Demo, ""Asha""\nA",a@example.com,M,TRUE\r\n,,,FALSE\r\nRavi Demo,,,no\r\n'));
+  const { rows, ignored } = toRows(parseCsv('\ufeffStudent Name,Student’s Email,Shirt,Certificate\r\n"Demo, ""Asha""\nA",a@example.com,M,TRUE\r\n,,,FALSE\r\nRavi Demo,,,no\r\n'), VOLUNTEERS);
   assert.deepEqual(rows, [{ row: 2, name: 'Demo, "Asha"\nA', student_email: "a@example.com" }, { row: 4, name: "Ravi Demo" }]);
   assert.deepEqual(ignored, ["Shirt", "Certificate"]);
-  assert.throws(() => toRows([["Email"], ["x"]]), /Student Name/);
-  assert.throws(() => toRows([["Name", "Student Name"]]), /Two columns/);
+  assert.throws(() => toRows([["Email"], ["x"]], VOLUNTEERS), /Student Name/);
+  assert.throws(() => toRows([["Name", "Student Name"]], VOLUNTEERS), /Two columns/);
   const volunteer = { name: 'அமுதா, "A"', student_email: "a@example.com", parent_email: "p@example.com", organization: "NORTH", team: "One" };
-  assert.deepEqual(toRows(parseCsv(toCsv([volunteer]))).rows, [{ row: 2, ...volunteer }]);
+  assert.deepEqual(toRows(parseCsv(toCsv([volunteer])), VOLUNTEERS).rows, [{ row: 2, ...volunteer }]);
+});
+
+test("teacher emails for each team", async () => {
+  const contacts = async () => Object.fromEntries((await body("/api/teams")).teams.map((t: any) => [t.id, t.cc_emails]));
+  // The heading of the real file ends in a space, and both email columns count.
+  const { rows, ignored } = toRows(parseCsv("Organization Name,Team,Class teachers ,Link,CC Email\r\nNorth,ONE,a@example.com,x,B@example.com; a@example.com\r\nSouth,Two,,,\r\n"), CONTACTS);
+  assert.deepEqual(ignored, ["Link"]);
+  const upload = async (given: unknown, apply: boolean) => (await change("POST", "teams/upload", { rows: given, apply })).body;
+  assert.deepEqual((await upload(rows, false)).changed, [{ name: "NORTH / One", changes: ["blank → a@example.com, B@example.com"] }]);
+  assert.deepEqual(await contacts(), { t1: "", t2: "" }); // a preview saves nothing
+  assert.equal((await upload(rows, true)).saved, true);
+  assert.deepEqual(await contacts(), { t1: "a@example.com, B@example.com", t2: "" });
+  assert.deepEqual((await upload([{ row: 2, organization: "NORTH", team: "One" }], true)).unchanged, 1); // blank keeps what is stored
+
+  // Team names must match exactly: "One 0" is not "One". One bad row stops the upload.
+  const bad = await upload([{ row: 2, organization: "SOUTH", team: "Two", cc_emails: "c@example.com" }, { row: 3, organization: "NORTH", team: "One 0", cc_emails: "c@example.com" },
+    { row: 4, organization: "NORTH", team: "One", cc_emails: "not an email" }], true);
+  assert.deepEqual([bad.saved, bad.problems.map((p: any) => p.row)], [false, [3, 4]]);
+  assert.equal((await contacts()).t2, "");
+
+  const team = { organization_id: "o1", name: "One", activity: "Translation" };
+  await change("PUT", "teams/t1", team);
+  assert.equal((await contacts()).t1, "a@example.com, B@example.com"); // not mentioned, so kept
+  assert.equal((await change("PUT", "teams/t1", { ...team, cc_emails: "x@y" })).status, 400);
+  await change("PUT", "teams/t1", { ...team, cc_emails: "" });
+  assert.equal((await contacts()).t1, "");
+});
+
+test("blank certificates are for admins only", async () => {
+  const image = "data:image/jpeg;base64,/9j/4AAQ";
+  assert.equal((await change("PUT", "designs", { activity: "Spoken English", image })).status, 200);
+  assert.deepEqual((await body("/api/designs")).designs.map((d: any) => [d.activity_key, d.updated_by]), [["spoken english", "test"]]);
+  assert.equal((await body("/api/designs?image=1&activity=SPOKEN%20English")).image, image);
+  assert.equal((await call("/api/designs?image=1&activity=")).status, 404);
+  assert.equal((await call("/api/designs?image=1&activity=Spoken%20English", { env: { LOCAL_ADMIN: undefined } })).status, 401);
+  for (const wrong of ["data:image/svg+xml;base64,AAAA", "https://example.com/a.jpg", 7, undefined]) assert.equal((await change("PUT", "designs", { activity: "", image: wrong })).status, 400);
+  assert.equal((await change("PUT", "designs", { activity: "", image: `data:image/jpeg;base64,${"A".repeat(1_800_000)}` })).status, 413);
+  assert.equal((await change("DELETE", "designs", { activity: "Spoken English" })).status, 200);
+  assert.deepEqual((await body("/api/designs")).designs, []);
+});
+
+test("one volunteer's hours, for a report", async () => {
+  const { name, entries } = await body("/api/person?person=p1&from=2025-01-06&to=2025-12-31&team=t2");
+  assert.equal(name, "Asha Demo");
+  assert.deepEqual(entries, [{ date: "2025-01-12", organization: "NORTH", team: "One", activity: "Translation", minutes: 30 }]); // only dates apply
+  assert.equal((await call("/api/person")).status, 404);
+  assert.equal((await call("/api/person?person=p1", { env: { LOCAL_ADMIN: undefined } })).status, 401);
+});
+
+test("which certificates are earned", () => {
+  const work = (date: string, activity: string | null, minutes: number) => ({ date, organization: "NORTH", team: activity && "One", activity, minutes });
+  const [mar, jan, feb] = [work("2025-03-02", "Translation", 60), work("2025-01-05", "Translation", 30), work("2025-02-01", "Spoken English", 120)];
+  assert.deepEqual(earned([mar, jan]), [{ activity: "Translation", minutes: 90, first: "2025-01-05", last: "2025-03-02" }]);
+  assert.deepEqual(earned([mar, jan, feb]).map((c) => [c.activity, c.minutes]), [[null, 210], ["Spoken English", 120], ["Translation", 90]]);
+  // Hours without a team are in the total, so one certificate would not tell the whole story.
+  assert.deepEqual(earned([mar, work("2025-03-09", null, 15)]).map((c) => [c.activity, c.minutes]), [[null, 75], ["Translation", 60]]);
+  assert.deepEqual([earned([]), byActivity([])], [[], []]);
+  assert.equal(monthYear("2025-12-31"), "Dec 2025");
+  assert.equal(fileName("Asha / Demo", "", "certificate"), "Asha_Demo_certificate");
+});
+
+test("the PDF report", async () => {
+  const work = Array.from({ length: 80 }, (_, i) => ({ date: "2025-01-05", organization: "NORTH", team: "One (A)", activity: i % 2 ? "Translation" : "Spoken English", minutes: 45 }));
+  const file = await reportPdf("José Demo", work, new Date(2025, 11, 27)).toBlob().text();
+  assert.match(file, /^%PDF-1\.4\n/);
+  assert.match(file, /\(Jos\\351 Demo\)/);
+  assert.match(file, /\(60\.00\)/);
+  assert.match(file, /\(Page 3 of 3\)/);
+  assert.equal(file.match(/One \\\(A\\\)/g)!.length, 81); // each session, and the list of teams
+  // Every object is where the index says it is.
+  const table = Number(/startxref\n(\d+)/.exec(file)![1]);
+  assert.equal(file.slice(table, table + 4), "xref");
+  [...file.slice(table).matchAll(/^(\d{10}) 00000 n/gm)].forEach(([, at], i) => assert.ok(file.slice(Number(at)).startsWith(`${i + 1} 0 obj`)));
+  assert.throws(() => reportPdf("அமுதா", work, new Date()), /cannot show/); // never a wrong name
 });
 
 test("manage organizations and teams", async () => {

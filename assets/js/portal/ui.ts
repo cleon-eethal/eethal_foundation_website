@@ -21,6 +21,15 @@ export function button(label: string, className: string, onClick: () => void): H
 
 export const hours = (minutes: number | null) => ((minutes ?? 0) / 60).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** Save a file made in the browser. */
+export function download(file: Blob, name: string): void {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 /** An error reported by the server. */
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
