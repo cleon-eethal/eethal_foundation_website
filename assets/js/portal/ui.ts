@@ -35,7 +35,7 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function answer<T>(response: Response): Promise<T> {
+export async function answer<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({ error: "No answer from the server" }));
   if (!response.ok) throw new ApiError(body.error, response.status);
   return body as T;

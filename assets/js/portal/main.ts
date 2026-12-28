@@ -5,6 +5,7 @@ import { showAdmins } from "./admins.ts";
 import { periodSize, type ChartRow } from "./chart-data.ts";
 import { charts, hideTip } from "./charts.ts";
 import { showDesigns } from "./designs.ts";
+import { showMail } from "./mail.ts";
 import { PERIODS, periodDates } from "./periods.ts";
 import { personPage } from "./person.ts";
 import { nextSort, sortRows, type Sort } from "./sort.ts";
@@ -22,7 +23,7 @@ interface Entry {
   minutes: number; source: string; tab: string; cell: string;
 }
 interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
-type View = "people" | "teams" | "entries" | "charts" | "issues" | "papers" | "info" | "manage" | "designs" | "years" | "admins";
+type View = "people" | "teams" | "entries" | "charts" | "issues" | "papers" | "info" | "manage" | "designs" | "mail" | "years" | "admins";
 
 /** A table column. The cell shows the value unless it says otherwise. */
 interface Column<T> { id: string; title: string; value: (row: T) => string | number | null; cell?: (row: T) => Child; numeric?: boolean; largestFirst?: boolean }
@@ -37,7 +38,7 @@ const sumColumns: Column<Sums>[] = [
 /** The two halves of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
   { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["issues", "To fix"]] },
-  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["designs", "Certificates"], ["years", "Years"], ["admins", "Admins"]] },
+  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["designs", "Certificates"], ["mail", "Email"], ["years", "Years"], ["admins", "Admins"]] },
 ];
 // "papers", one volunteer's report and certificates, is reached from their name and has no tab.
 const sectionOf = (view: View) => SECTIONS.find(({ tabs }) => tabs.some(([name]) => name === view)) ?? SECTIONS[0];
@@ -101,6 +102,8 @@ interface Options { teams: Team[]; lastSync: string | null; user: string; develo
 async function start(): Promise<void> {
   const getOptions = () => get<Options>("options");
   const { teams, lastSync, user, development, canSignOut } = await getOptions();
+  let gmail = new URLSearchParams(location.search).get("gmail") ?? ""; // back from connecting an account
+  if (gmail) state.view = "mail";
   if (location.search) history.replaceState(null, "", location.pathname); // an old sign-in message
   if (development) {
     root.before(el("p", "mt-4 rounded-md border border-amber-500 bg-amber-100 px-4 py-2 text-sm font-medium text-amber-900",
@@ -155,6 +158,7 @@ async function start(): Promise<void> {
   const results = el("div", "mt-3 rounded-lg bg-white shadow");
 
   const show = (view: View, person: typeof state.person = null) => {
+    gmail = "";
     Object.assign(state, { view, person, page: 0 });
     void refresh();
   };
@@ -208,7 +212,7 @@ async function start(): Promise<void> {
       const page = el("div");
       results.replaceChildren(page);
       try {
-        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : state.view === "designs" ? showDesigns(page) : state.view === "admins" ? showAdmins(page, user) : showTeams(page, () => void loadTeams()));
+        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : state.view === "designs" ? showDesigns(page) : state.view === "mail" ? showMail(page, gmail) : state.view === "admins" ? showAdmins(page, user) : showTeams(page, () => void loadTeams()));
       } catch (error) {
         page.replaceChildren(el("p", "p-6 text-red-700", (error as Error).message));
       }

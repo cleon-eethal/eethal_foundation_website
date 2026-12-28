@@ -5,7 +5,7 @@ Copies volunteer hours from the Google Sheets logs into a Cloudflare D1 database
 There are two kinds of data:
 
 - **Hours come from the spreadsheets.** To fix an hour, a name in a log or a team, change the spreadsheet and sync again. Hours cannot be edited in the portal, and can be rebuilt from the spreadsheets at any time.
-- **Volunteer details, organizations, teams and certificate designs live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** `npm run backup` saves everything.
+- **Volunteer details, organizations, teams, certificate designs and the email record live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** `npm run backup` saves everything.
 
 **This repository is public.** Never commit spreadsheets, database files or real names. Tests and samples use made-up people.
 
@@ -83,9 +83,27 @@ Under **Hours reports**, choose a period, click a volunteer, then **Report and c
 
 - The report is a PDF with their total, hours by activity, and every session.
 - One activity earns that activity's certificate. Several earn one for everything together, then one each.
-- Both are made in the browser. Nothing is stored or sent.
+- Both are made in the browser. Nothing is stored, or sent until you choose to.
 
 **Manage > Certificates** holds the blank designs: one for all activities together, and one for each activity. An activity without its own uses the first. They are landscape A4 images (2000 × 1414), and are kept in the database because this repository and the website are public. The name, hours and dates always go in the same places, set in `assets/js/portal/certificate-image.ts`.
+
+## Email
+
+The same page shows the email that would go out, and can send it with the report and certificates attached. It goes to the volunteer and their parent, copying the teachers of the teams they worked with in that period and the coordinators.
+
+- The subject and message can be changed for that one email before sending. The usual words are under **Manage > Email**.
+- **Send a test to me** sends the same email only to the admin who is signed in.
+- **Send** asks first. Someone already emailed about any of the same dates is only emailed again after a warning.
+- A laptop can send tests, but never emails volunteers.
+- **Manage > Email** has the Gmail account, the coordinators, the words, and everything that was sent. If a result says "Not sure", look in Gmail's Sent folder.
+
+Emails come from the Gmail account that is connected there. To set that up (once), in the same Google Cloud project as the sign-in:
+
+1. Turn on the **Gmail API**.
+2. On the consent screen, under **Data access**, add the scope `https://www.googleapis.com/auth/gmail.send`. The app must be published ("In production"), or the connection stops after 7 days.
+3. In the portal, choose **Manage > Email > Connect Gmail** and pick the account to send from. Google warns that the app is not verified; choose **Advanced** to go on. Tick the box that allows sending.
+
+The portal can send from the account but cannot read it. Connect it again after changing that account's password or `GOOGLE_CLIENT_SECRET`. The connection is stored encrypted with that secret.
 
 ## See the data in a browser
 

@@ -1,7 +1,8 @@
-/** One volunteer's report and certificates for a period, ready to download. */
+/** One volunteer's report and certificates for a period, ready to download or email. */
 
 import { designLibrary, drawCertificate, toJpeg } from "./certificate-image.ts";
 import { byActivity, earned, fileName, monthYear, type Work } from "./certificates.ts";
+import { emailPanel, type Attachment } from "./email.ts";
 import { reportPdf } from "./report-pdf.ts";
 import { LINK, PRIMARY, SECONDARY, button, download, el, get, hours } from "./ui.ts";
 
@@ -20,13 +21,10 @@ export async function personPage(person: { id: string; name: string }, from: str
   const error = el("p", "mt-2 text-sm text-red-700");
   error.setAttribute("role", "alert");
 
+  const makeReport = async (): Promise<Attachment> => ({ name: `${fileName(name, "volunteer report")}.pdf`, blob: reportPdf(name, entries, today).toBlob() });
   const report = button("Download report (PDF)", PRIMARY, () => {
     error.textContent = "";
-    try {
-      download(reportPdf(name, entries, today).toBlob(), `${fileName(name, "volunteer report")}.pdf`);
-    } catch (reason) {
-      error.textContent = (reason as Error).message;
-    }
+    makeReport().then(({ blob, name }) => download(blob, name), (reason: Error) => { error.textContent = reason.message; });
   });
   const warning = (...children: (Node | string)[]) => el("p", "mt-3 rounded-md border border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-900", ...children);
   page.append(
@@ -38,13 +36,14 @@ export async function personPage(person: { id: string; name: string }, from: str
     el("div", "mt-4", report), error);
 
   const design = designLibrary();
+  const files: Promise<Attachment>[] = [makeReport()];
   const cards = certificates.map((certificate) => {
     const title = certificate.activity ?? "All activities";
     const box = el("div", "mt-2 flex items-center justify-center rounded border border-gray-200 bg-gray-50 text-sm text-gray-600", "Drawing…");
     box.style.aspectRatio = "2000 / 1414";
     const save = button("Download certificate", SECONDARY, () => {});
     save.disabled = true;
-    void (async () => {
+    files.push((async () => {
       try {
         const { image, key } = await design(certificate.activity);
         const canvas = await drawCertificate(image, key, name, certificate, awarded);
@@ -52,15 +51,21 @@ export async function personPage(person: { id: string; name: string }, from: str
         canvas.setAttribute("role", "img");
         canvas.setAttribute("aria-label", `Certificate for ${name}, ${title}: ${(certificate.minutes / 60).toFixed(1)} hours from ${monthYear(certificate.first)} to ${monthYear(certificate.last)}`);
         box.replaceChildren(canvas);
-        save.addEventListener("click", async () => download(await toJpeg(canvas), `${fileName(name, certificate.activity ?? "", "certificate")}.jpg`));
+        const file = { name: `${fileName(name, certificate.activity ?? "", "certificate")}.jpg`, blob: await toJpeg(canvas) };
+        save.addEventListener("click", () => download(file.blob, file.name));
         save.disabled = false;
+        return file;
       } catch (reason) {
         box.replaceChildren(el("p", "p-4 text-center", (reason as Error).message));
+        throw reason; // an email must never leave without one
       }
-    })();
+    })());
     return el("section", "", el("h3", "text-sm font-semibold text-gray-900", `${title}: ${(certificate.minutes / 60).toFixed(1)} hours`), box, el("div", "mt-2", save));
   });
   page.append(el("h2", "mt-6 text-lg font-semibold text-gray-900", certificates.length === 1 ? "Certificate" : "Certificates"),
     el("div", "mt-2 grid gap-6 md:grid-cols-2", ...cards));
+  const attachments = Promise.all(files);
+  attachments.catch((reason: Error) => { error.textContent ||= reason.message; });
+  page.append(await emailPanel(person.id, from, to, attachments));
   return page;
 }

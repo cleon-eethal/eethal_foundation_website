@@ -7,9 +7,11 @@ import { getPlatformProxy } from "wrangler";
 import { allPeriods, histogram, niceStep, periodSize, ticks } from "../../assets/js/portal/chart-data.ts";
 import { byActivity, earned, fileName, monthYear } from "../../assets/js/portal/certificates.ts";
 import { reportPdf } from "../../assets/js/portal/report-pdf.ts";
+import { parts } from "../../assets/js/portal/mail-parts.ts";
 import { periodDates } from "../../assets/js/portal/periods.ts";
 import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
 import { CONTACTS, VOLUNTEERS, parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
+import { message, periodName, programNames } from "../src/mail.ts";
 import worker from "../src/worker.ts";
 
 const here = import.meta.dirname;
@@ -471,4 +473,145 @@ test("sessions end on sign-out, after a week, and when an admin is removed", asy
   assert.equal(await works(theirs), false); // at once
   assert.equal(await remove(ravi.id), 404);
   assert.equal((await visit("/api/admins")).status, 401);
+});
+
+/** Stand in for Google while run() works. Nothing here reaches the internet. */
+async function withGoogle<T>(run: () => Promise<T>, { gmail = () => Response.json({ id: "m1" }) as Response | Promise<Response>, token = {} as object } = {}): Promise<{ result: T; sent: string[] }> {
+  const realFetch = globalThis.fetch;
+  const sent: string[] = [];
+  globalThis.fetch = (async (address: string, init: any) => {
+    if (address === "https://oauth2.googleapis.com/token") {
+      assert.deepEqual([init.body.get("grant_type"), init.body.get("refresh_token"), init.body.get("client_secret")], ["refresh_token", "keep-me", "secret"]);
+      return Response.json({ access_token: "short", ...token });
+    }
+    assert.equal(address, "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media");
+    assert.deepEqual([init.headers.Authorization, init.headers["Content-Type"]], ["Bearer short", "message/rfc822"]);
+    sent.push(init.body);
+    return gmail();
+  }) as any;
+  try {
+    return { result: await run(), sent };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+test("connect a Gmail account", async () => {
+  const cookie = cookieFrom(await signIn("asha@example.com"), "portal-session");
+  assert.equal((await visit("/auth/gmail")).headers.get("Location"), "/portal/"); // only admins may start
+  const comeBack = async (answer: object, who = cookie) => {
+    const started = await visit("/auth/gmail", { cookie });
+    const asked = new URL(started.headers.get("Location")!).searchParams;
+    assert.deepEqual([asked.get("scope"), asked.get("access_type")], ["openid email https://www.googleapis.com/auth/gmail.send", "offline"]);
+    const payload = { iss: "https://accounts.google.com", aud: "client", nonce: asked.get("nonce"), exp: Date.now() / 1000 + 60, email: "Office@example.org", email_verified: true };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Response.json({ id_token: `x.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.x`, scope: "openid https://www.googleapis.com/auth/gmail.send", refresh_token: "keep-me", ...answer })) as any;
+    try {
+      const done = await visit(`/auth/callback?code=c&state=${asked.get("state")}`, { cookie: `${who}; ${cookieFrom(started, "portal-signin")}` });
+      assert.equal(cookieFrom(done, "portal-session"), ""); // connecting an account does not sign anyone in
+      return done.headers.get("Location");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const account = async () => ((await (await visit("/api/mail", { cookie })).json()) as any).account;
+  assert.equal(await comeBack({ scope: "openid email" }), "/portal/?gmail=refused"); // the box was not ticked
+  assert.equal(await comeBack({}, "none=1"), "/portal/");
+  assert.equal(await account(), null);
+  assert.equal(await comeBack({}), "/portal/?gmail=connected");
+  const { email, connected_by, ...rest } = await account();
+  assert.deepEqual([email, connected_by, Object.keys(rest)], ["office@example.org", "asha@example.com", ["connected_at"]]); // the token never leaves the server
+  assert.ok(!(await proxy.env.DB.prepare("SELECT token FROM mail_account").first("token")).includes("keep-me"));
+  assert.equal((await visit("/api/mail")).status, 401);
+});
+
+test("email a volunteer", async () => {
+  const cookie = cookieFrom(await signIn("asha@example.com"), "portal-session");
+  await proxy.env.DB.batch([
+    "INSERT INTO organizations VALUES ('m','MAIL','MAIL')",
+    "INSERT INTO teams (id, organization_id, name, name_key, activity, cc_emails) VALUES ('m1','m','Mail - 1','MAIL1','Translation','t1@example.com, Parent@example.com'), ('m10','m','Mail - 10','MAIL10','Spoken English','t10@example.com')",
+    "INSERT INTO people VALUES ('mp','Mala Demo','mala demo')",
+    "INSERT INTO volunteers (id, name, name_key, student_email, parent_email, team_id, updated_at, updated_by) VALUES ('mv','Mala Demo','mala demo','mala@example.com','parent@example.com','m10','','')",
+    "INSERT INTO hours VALUES ('mh1','LOG','x','A1','mp','m1','2024-03-01',60), ('mh2','LOG','x','A2','mp','m10','2025-03-01',60)",
+  ].map((sql) => proxy.env.DB.prepare(sql)));
+  assert.equal((await visit("/api/mail", { method: "PUT", cookie, data: { coordinators: "c@example.com; T10@example.com", subject: "For {name}", body: "Dear {name},\r\n{programs}, {period}. $& \\" } })).status, 200);
+  assert.equal((await visit("/api/mail", { method: "PUT", cookie, data: { coordinators: "", subject: "x", body: "Dear {nmae}" } })).status, 400);
+
+  const year = { from: "2025-01-01", to: "2025-12-31" };
+  const preview = async (dates: Record<string, string>) => (await visit(`/api/mail/preview?${new URLSearchParams({ person: "mp", ...dates })}`, { cookie })).json() as any;
+  // Mail - 10's teachers, and never Mail - 1's.
+  const shown = await preview(year);
+  assert.deepEqual([shown.recipients, shown.copied], [["mala@example.com", "parent@example.com"], ["t10@example.com", "c@example.com"]]);
+  assert.deepEqual([shown.subject, shown.body, shown.testOnly], ["For Mala Demo", "Dear Mala Demo,\nSpoken English program, 2025. $& \\", false]);
+  const both = await preview({});
+  assert.deepEqual(both.copied, ["t10@example.com", "t1@example.com", "c@example.com"]); // a parent who teaches gets one copy
+  assert.match(both.body, /Spoken English and Translation programs, Mar 2024 to Mar 2025/);
+
+  const boundary = "portal-0123456789abcdef0123";
+  const files = parts([{ name: "Mala_Demo.pdf", type: "application/pdf", base64: Buffer.from("x".repeat(100)).toString("base64") }], boundary);
+  const post = async (data: object, { host = SITE, body = `${JSON.stringify({ person: "mp", ...year, recipients: shown.recipients, copied: shown.copied, boundary, ...data })}\n${files}`, env = {}, headers = {} } = {}) => {
+    const response = await worker.fetch(new Request(`${host}/api/mail/send`, { method: "POST", body, headers: { Cookie: cookie, Origin: host, "Content-Type": "application/x-portal-mail", ...headers } }), { ...proxy.env, ...google, ...env } as any);
+    return { status: response.status, body: await response.json() as any };
+  };
+  const log = async () => ((await (await visit("/api/mail", { cookie })).json()) as any).log.map((m: any) => [m.test, m.status, m.recipients]);
+
+  // A test goes only to the admin, and is what happens unless a real email is asked for.
+  const trial = await withGoogle(() => post({}));
+  assert.deepEqual([trial.result.status, trial.result.body.recipients], [200, ["asha@example.com"]]);
+  assert.match(trial.sent[0], /^From: Eethal Foundation <office@example\.org>\r\nTo: asha@example\.com\r\nSubject: \[TEST\] For Mala Demo\r\n/);
+
+  // Words changed for one email go out as typed, and the usual ones stay as they were.
+  const own = await withGoogle(() => post({ subject: "Well done, {name}", body: "Dear Mala,\n\nநன்றி" }));
+  assert.match(own.sent[0], /Subject: \[TEST\] Well done, Mala Demo\r\n/);
+  const plain = Buffer.from(own.sent[0].split("\r\n\r\n")[2].split("\r\n--")[0], "base64").toString();
+  assert.ok(plain.endsWith("Dear Mala,\r\n\r\nநன்றி"));
+  assert.equal((await preview(year)).subject, "For Mala Demo");
+  await proxy.env.DB.prepare("DELETE FROM mail_log WHERE rowid = (SELECT max(rowid) FROM mail_log)").run();
+
+  // Refused before Gmail is asked.
+  const refused = async (status: number, attempt: Promise<any> | (() => Promise<any>)) => {
+    const { result, sent } = await withGoogle(async () => (typeof attempt === "function" ? attempt() : attempt));
+    assert.deepEqual([result.status, sent.length], [status, 0], result.body.error);
+  };
+  await refused(409, () => post({ test: false, recipients: ["someone@example.com"] })); // not what is stored now
+  await refused(403, () => post({ test: false }, { headers: { Origin: "https://evil.example" } }));
+  await refused(403, () => post({ test: false }, { host: "http://localhost:8787", env: { LOCAL_ADMIN: "test" } })); // a laptop never emails volunteers
+  await refused(400, () => post({ test: false }, { body: `${JSON.stringify({ person: "mp", ...year, test: false, boundary })}\n` }));
+  await refused(400, () => post({ boundary: "x" }));
+  await refused(400, () => post({ test: false, subject: "Hello", body: "  " }));
+  await refused(400, () => post({ test: false, subject: "", body: "Hello" }));
+  await refused(409, () => withGoogle(() => post({ test: false }), { token: { access_token: undefined, error: "invalid_grant" } }).then((r) => r.result));
+  assert.deepEqual(await log(), [[1, "sent", "asha@example.com"]]);
+
+  // Gmail refuses: it can be tried again. Gmail breaks: nobody knows, so it cannot without saying so.
+  const real = (gmail: () => Response | Promise<Response>, data = {}) => withGoogle(() => post({ test: false, ...data }), { gmail });
+  assert.equal((await real(() => Response.json({ error: { message: "Invalid To header" } }, { status: 400 }))).result.status, 502);
+  const { result, sent } = await real(() => Response.json({ id: "m" }));
+  assert.equal(result.status, 200);
+  assert.match(sent[0], /\r\nTo: mala@example\.com,\r\n parent@example\.com\r\nCc: t10@example\.com,\r\n c@example\.com\r\n/);
+  assert.ok(sent[0].endsWith(`\r\n--${boundary}--\r\n`));
+  const again = await real(() => Response.json({}));
+  assert.deepEqual([again.result.status, again.sent.length], [409, 0]);
+  assert.equal((await real(() => Promise.reject(new Error("cut off")), { again: true })).result.status, 502);
+  assert.deepEqual((await log()).map((m: any) => m.slice(0, 2)), [[0, "sending"], [0, "sent"], [0, "failed"], [1, "sent"]]);
+
+  // Two clicks at once send one email.
+  await proxy.env.DB.prepare("DELETE FROM mail_log").run();
+  const twice = await withGoogle(() => Promise.all([post({ test: false }), post({ test: false })]));
+  assert.deepEqual([twice.result.map((r) => r.status).sort(), twice.sent.length], [[200, 409], 1]);
+
+  assert.equal((await visit("/api/mail", { method: "DELETE", cookie })).status, 200);
+  await refused(409, () => post({}));
+});
+
+test("the parts of an email", () => {
+  assert.equal(periodName("2025-01-05", "2025-12-07"), "2025");
+  assert.equal(periodName("2025-11-05", "2026-02-07"), "Nov 2025 to Feb 2026");
+  assert.deepEqual([[], ["A"], ["A", "B"], ["A", "B", "C"]].map(programNames), ["volunteer programs", "A program", "A and B programs", "A, B and C programs"]);
+  const text = message("o@example.org", ["a@example.com"], [], "அமுதா அவர்களுக்கு நன்றி, வாழ்த்துகள்", "வணக்கம்\nHello", "b".repeat(20), parts([{ name: "José's.pdf", type: "application/pdf", base64: "QUJD".repeat(60) }], "b".repeat(20)));
+  assert.match(text, /^[\x20-\x7e\r\n]*$/);
+  assert.ok(text.split("\r\n").every((line) => line.length <= 200 && !line.includes("\n")));
+  const subject = [...text.matchAll(/=\?UTF-8\?B\?(.+?)\?=/g)].map(([, piece]) => Buffer.from(piece, "base64").toString()).join("");
+  assert.equal(subject, "அமுதா அவர்களுக்கு நன்றி, வாழ்த்துகள்");
+  assert.match(text, /filename\*=UTF-8''Jos%C3%A9%27s\.pdf/);
 });

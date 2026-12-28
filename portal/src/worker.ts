@@ -4,6 +4,7 @@ import { admins } from "./admins.ts";
 import { admin, auth } from "./auth.ts";
 import { designs } from "./designs.ts";
 import { HttpError, isLocal, type Env } from "./http.ts";
+import { MAIL_TYPE, mail } from "./mail.ts";
 import { organizations, teams } from "./teams.ts";
 import { years } from "./years.ts";
 import { volunteers } from "./volunteers.ts";
@@ -132,14 +133,15 @@ export default {
     if (!signingIn && !url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     try {
       // Another website open in the same browser must not be able to send changes.
-      if (request.method !== "GET" && (request.headers.get("Origin") !== url.origin || request.headers.get("Content-Type") !== "application/json")) {
+      if (request.method !== "GET" && (request.headers.get("Origin") !== url.origin || !["application/json", MAIL_TYPE].includes(request.headers.get("Content-Type") ?? ""))) {
         return json({ error: "Not allowed" }, 403);
       }
       if (signingIn) return await auth(request, env);
       const who = await admin(request, env);
       if (!who) return json({ error: "You are signed out. Reload the page to sign in" }, 401);
-      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations|years|admins)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
+      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations|years|admins|mail)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
       if (kind === "volunteers") return json(await volunteers(env, request, id, who));
+      if (kind === "mail") return json(await mail(env, request, id, who));
       if (kind === "admins") return json(await admins(env, request, id, who));
       if (kind === "teams") return json(await teams(env, request, id));
       if (kind === "years") return json(await years(env, request, id));
