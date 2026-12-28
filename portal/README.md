@@ -94,6 +94,7 @@ The same page shows the email that would go out, and can send it with the report
 - The subject and message can be changed for that one email before sending. The usual words are under **Manage > Email**.
 - **Send a test to me** sends the same email only to the admin who is signed in.
 - **Send** asks first. Someone already emailed about any of the same dates is only emailed again after a warning.
+- **Hours reports > Send certificates** does this for a group. The filters choose who is listed: at least a team, an activity or a name, and the period. It shows every volunteer's certificates and addresses, and only emails the ones ticked as checked. Emails go out 10 seconds apart, because Gmail limits accounts that send faster. Leaving the page, or the first problem, stops the rest. Anyone already emailed about those dates cannot be ticked; open them to send another.
 - A laptop can send tests, but never emails volunteers.
 - **Manage > Email** has the Gmail account, the coordinators, the words, and everything that was sent. If a result says "Not sure", look in Gmail's Sent folder.
 

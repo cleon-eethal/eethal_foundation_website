@@ -5,6 +5,7 @@ import { showAdmins } from "./admins.ts";
 import { periodSize, type ChartRow } from "./chart-data.ts";
 import { charts, hideTip } from "./charts.ts";
 import { showDesigns } from "./designs.ts";
+import { groupPage } from "./group.ts";
 import { showMail } from "./mail.ts";
 import { PERIODS, periodDates } from "./periods.ts";
 import { personPage } from "./person.ts";
@@ -23,7 +24,7 @@ interface Entry {
   minutes: number; source: string; tab: string; cell: string;
 }
 interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
-type View = "people" | "teams" | "entries" | "charts" | "issues" | "papers" | "info" | "manage" | "designs" | "mail" | "years" | "admins";
+type View = "people" | "teams" | "entries" | "charts" | "issues" | "send" | "papers" | "info" | "manage" | "designs" | "mail" | "years" | "admins";
 
 /** A table column. The cell shows the value unless it says otherwise. */
 interface Column<T> { id: string; title: string; value: (row: T) => string | number | null; cell?: (row: T) => Child; numeric?: boolean; largestFirst?: boolean }
@@ -37,7 +38,7 @@ const sumColumns: Column<Sums>[] = [
 
 /** The two halves of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
-  { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["issues", "To fix"]] },
+  { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["send", "Send certificates"], ["issues", "To fix"]] },
   { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["designs", "Certificates"], ["mail", "Email"], ["years", "Years"], ["admins", "Admins"]] },
 ];
 // "papers", one volunteer's report and certificates, is reached from their name and has no tab.
@@ -242,6 +243,11 @@ async function start(): Promise<void> {
         button("Report and certificates", `rounded-md px-4 py-2 text-sm font-medium ${state.view === "papers" ? "bg-eethal-600 text-white" : "border border-eethal-600 bg-white text-eethal-600"}`, () => show("papers", person)));
 
       if (papers) results.replaceChildren(papers);
+      else if (state.view === "send") {
+        results.replaceChildren(!search.value.trim() && !team.value && !activity.value ? el("p", "p-6 text-gray-700", "Choose a team or an activity above, and a period, to see the certificates to send.")
+          : !report.people.length ? el("p", "p-6 text-gray-600", "No hours match these filters.")
+          : groupPage(report.people, from.value, to.value, (p) => show("papers", p)));
+      }
       else if (state.view === "people") {
         results.replaceChildren(sortedTable("people", report.people, [
           { id: "name", title: "Name", value: (p) => p.name, cell: (p) => button(p.name, LINK, () => show("entries", p)) },

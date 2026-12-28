@@ -1,13 +1,13 @@
 /** Emailing one volunteer their report and certificates: preview, test, send, and what was sent before. */
 
 import { parts } from "./mail-parts.ts";
+import type { Attachment } from "./papers.ts";
 import { LINK, PRIMARY, SECONDARY, ApiError, answer, button, el, field, get, input, table } from "./ui.ts";
 
-export interface Attachment { name: string; blob: Blob }
 export interface Sent {
   first_date: string; last_date: string; test: number; recipients: string; status: "sending" | "sent" | "failed"; error: string; created_at: string; created_by: string;
 }
-interface Preview {
+export interface Preview {
   name: string; listed: boolean; first: string; last: string; recipients: string[]; copied: string[]; subject: string; body: string;
   withoutTeachers: string[]; history: Sent[]; sender: string | null; tester: string; testOnly: boolean;
 }
@@ -21,6 +21,26 @@ const base64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
   reader.onerror = () => reject(new Error("Could not read an attachment"));
   reader.readAsDataURL(blob);
 });
+
+/** The email that already covers any of these dates, if there is one. One that may have been sent counts. */
+export const emailedBefore = (mail: Preview) => mail.history.find((h) => !h.test && h.status !== "failed" && h.first_date <= mail.last && h.last_date >= mail.first);
+
+interface Details { person: string; from: string; to: string; test: boolean; again: boolean; recipients: string[]; copied: string[]; subject: string; body: string }
+
+/** Send one email. Returns who it went to, or throws with a reason fit to show. */
+export async function sendMail(details: Details, attachments: Attachment[]): Promise<string[]> {
+  const files = await Promise.all(attachments.map(async ({ name, blob }) => ({ name, type: blob.type, base64: await base64(blob) })));
+  const boundary = `portal-${crypto.randomUUID()}`;
+  try {
+    const { recipients } = await answer<{ recipients: string[] }>(await fetch("/api/mail/send", {
+      method: "POST", headers: { "Content-Type": "application/x-portal-mail" }, body: `${JSON.stringify({ ...details, boundary })}\n${parts(files, boundary)}`,
+    }));
+    return recipients;
+  } catch (reason) {
+    if (reason instanceof ApiError) throw reason;
+    throw new Error(`${(reason as Error).message}. Reload the page to see whether it was sent.`);
+  }
+}
 
 export async function emailPanel(person: string, from: string, to: string, makeFiles: Promise<Attachment[]>): Promise<HTMLElement> {
   const root = el("section", "mt-8 border-t border-gray-200 pt-6");
@@ -52,7 +72,7 @@ export async function emailPanel(person: string, from: string, to: string, makeF
       });
     }
     showWords();
-    const earlier = mail.history.find((h) => !h.test && h.status !== "failed" && h.first_date <= mail.last && h.last_date >= mail.first);
+    const earlier = emailedBefore(mail);
 
     async function send(test: boolean): Promise<void> {
       const buttons = [...actions.querySelectorAll("button")];
@@ -60,20 +80,14 @@ export async function emailPanel(person: string, from: string, to: string, makeF
       error.textContent = "";
       message.textContent = "Sending…";
       try {
-        const files = await Promise.all((await makeFiles).map(async ({ name, blob }) => ({ name, type: blob.type, base64: await base64(blob) })));
-        const boundary = `portal-${crypto.randomUUID()}`;
-        const details = { person, from, to, test, again: Boolean(earlier), recipients: mail.recipients, copied: mail.copied, boundary, subject: subject.value, body: body.value };
-        const { recipients } = await answer<{ recipients: string[] }>(await fetch("/api/mail/send", {
-          method: "POST", headers: { "Content-Type": "application/x-portal-mail" }, body: `${JSON.stringify(details)}\n${parts(files, boundary)}`,
-        }));
+        const recipients = await sendMail({ person, from, to, test, again: Boolean(earlier), recipients: mail.recipients, copied: mail.copied, subject: subject.value, body: body.value }, await makeFiles);
         if (!test) words = null;
         await draw();
         message.textContent = `${test ? "Test sent" : "Sent"} to ${recipients.join(", ")}.`;
       } catch (reason) {
         message.textContent = "";
-        const text = reason instanceof ApiError ? reason.message : `${(reason as Error).message}. Reload the page to see whether it was sent.`;
         await draw().catch(() => {}); // the list below may have a new line
-        root.querySelector("[role=alert]")!.textContent = text;
+        root.querySelector("[role=alert]")!.textContent = (reason as Error).message;
       }
     }
 
