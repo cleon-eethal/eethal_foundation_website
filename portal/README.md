@@ -5,7 +5,7 @@ Copies volunteer hours from the Google Sheets logs into a Cloudflare D1 database
 There are two kinds of data:
 
 - **Hours come from the spreadsheets.** To fix an hour, a name in a log or a team, change the spreadsheet and sync again. Hours cannot be edited in the portal, and can be rebuilt from the spreadsheets at any time.
-- **Volunteer details, organizations, teams, certificate designs and the email record live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** `npm run backup` saves everything.
+- **Volunteer details, organizations, teams, certificate designs, the email record and the list of worksheets live only in the database.** They are managed in the portal's **Manage** section. The sync checks names and teams against them, and never changes them. **Deleting the database loses these.** `npm run backup` saves everything.
 
 **This repository is public.** Never commit spreadsheets, database files or real names. Tests and samples use made-up people.
 
@@ -106,6 +106,23 @@ Emails come from the Gmail account that is connected there. To set that up (once
 
 The portal can send from the account but cannot read it. Connect it again after changing that account's password or `GOOGLE_CLIENT_SECRET`. The connection is stored encrypted with that secret.
 
+## Translation worksheets
+
+**Translation > New worksheet** turns a story's PDF from StoryWeaver into a Google Sheet for volunteers and teachers:
+
+1. Choose the PDF. The browser reads the title, pages and description, and works out the link from the file's name. Correct anything that was misread.
+2. **Get suggestions** asks Google and ChatGPT to translate the whole story. If one fails, it can be tried again by itself.
+3. **Create worksheet** makes the sheet in the Google Drive folder. Volunteers get the folder's own sharing.
+
+**Worksheets made** lists them, and a story that already has one is pointed out. Worksheets made before this, or by hand, are not known here.
+
+To set it up (once, on each database), open **Manage > Translation**:
+
+- **Google**: the service account's key file, and the folder for new worksheets, shared with that account as Editor. Its project needs the Drive, Sheets and Cloud Translation APIs turned on. This may be the same account the sync uses.
+- **ChatGPT**: the address, deployment name and key from Azure OpenAI. `gpt-6.2-sol` is a good choice as of December 2026. Models are retired after a year or two; deploy a newer one in Azure and change the name here.
+
+Both are tried before anything is saved. The keys are stored encrypted with `GOOGLE_CLIENT_SECRET`, so enter them again after changing it. Suggestions use Google's Translation LLM and Azure, which both charge by use.
+
 ## See the data in a browser
 
 ```sh
@@ -114,7 +131,7 @@ npm run dev                  # the sample database
 npm run dev -- real-2025     # portal/data/real-2025
 ```
 
-Open <http://localhost:8787/portal/>. It needs Hugo 0.154.2. It opens without signing in, works only on this computer, and shows a Development banner. To try Google sign-in here, add `--login` after `--`; see **Admins and sign-in**.
+Open <http://localhost:8787/portal/>. It needs Hugo 0.154.2. It opens without signing in, works only on this computer, and shows a Development banner. To run two worktrees at once, start one with `PORT=8788 npm run dev`; Google sign-in only works on 8787. To try Google sign-in here, add `--login` after `--`; see **Admins and sign-in**.
 
 ## Admins and sign-in
 

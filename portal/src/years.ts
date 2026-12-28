@@ -13,7 +13,7 @@ async function list(env: Env) {
 }
 
 /** Accepts a folder's address, such as https://drive.google.com/drive/folders/ID?usp=sharing. */
-function folderId(value: unknown): string {
+export function folderId(value: unknown): string {
   const address = readText(value, "Folder link");
   const id = /^https:\/\/drive\.google\.com\/(?:[^?#]*\/)?folders\/([\w-]{10,})(?:[/?#]|$)/.exec(address)?.[1];
   if (!id) throw new HttpError("Folder link should look like https://drive.google.com/drive/folders/…");

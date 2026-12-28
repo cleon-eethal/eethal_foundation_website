@@ -7,6 +7,7 @@
  */
 
 import { HttpError, isLocal, readBody, readEmails, readText, type Env } from "./http.ts";
+import { base64, seal, unseal } from "./secrets.ts";
 
 export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 const TOKEN = "https://oauth2.googleapis.com/token";
@@ -35,24 +36,12 @@ PS: If there are any errors or omissions in the certificates, please contact you
 
 // ---- The Gmail account ----
 
-const bytesOf = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-const base64 = (bytes: Uint8Array) => {
-  let text = "";
-  for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text);
-};
-
-async function tokenKey(env: Env): Promise<CryptoKey> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`portal mail token:${env.GOOGLE_CLIENT_SECRET}`));
-  return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
-}
+const PURPOSE = "portal mail token";
 
 export async function connect(env: Env, email: string, refreshToken: string, who: string): Promise<void> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await tokenKey(env), new TextEncoder().encode(refreshToken)));
   await env.DB.prepare(`INSERT INTO mail_account (id, email, token, connected_at, connected_by) VALUES (1, ?, ?, datetime('now'), ?)
     ON CONFLICT (id) DO UPDATE SET email = excluded.email, token = excluded.token, connected_at = excluded.connected_at, connected_by = excluded.connected_by`)
-    .bind(email, `${base64(iv)}.${base64(sealed)}`, who).run();
+    .bind(email, await seal(env, PURPOSE, refreshToken), who).run();
 }
 
 const RECONNECT = "Gmail needs to be connected again, under Manage > Email";
@@ -60,8 +49,7 @@ const RECONNECT = "Gmail needs to be connected again, under Manage > Email";
 async function accessToken(env: Env, sealed: string): Promise<string> {
   let refresh_token: string;
   try {
-    const [iv, data] = sealed.split(".").map(bytesOf);
-    refresh_token = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await tokenKey(env), data));
+    refresh_token = await unseal(env, PURPOSE, sealed);
   } catch {
     throw new HttpError(RECONNECT, 409); // the client secret has changed
   }

@@ -2,6 +2,7 @@
 # Run the site and portal on this computer only.
 #   npm run dev                 sample database
 #   npm run dev -- real-2025    portal/data/real-2025
+#   PORT=8788 npm run dev       another port, to run two worktrees at once
 #   npm run dev -- --login ...  ask for Google sign-in, as online
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -13,6 +14,7 @@ if [ "${1:-}" = --login ]; then
   shift
 fi
 
+PORT=${PORT:-8787}
 STATE=.wrangler/state
 if [ $# -gt 0 ]; then
   STATE="data/$1"
@@ -29,5 +31,5 @@ trap 'kill $! 2>/dev/null || true' EXIT
 
 CI=1 npx wrangler d1 migrations apply eethal-portal --local --persist-to "$STATE" >/dev/null
 echo "Using database: portal/$STATE"
-echo "Open http://localhost:8787/portal/"
-npx wrangler dev --ip 127.0.0.1 --port 8787 --assets .site --persist-to "$STATE" ${ADMIN[@]+"${ADMIN[@]}"}
+echo "Open http://localhost:$PORT/portal/"
+npx wrangler dev --ip 127.0.0.1 --port "$PORT" --assets .site --persist-to "$STATE" ${ADMIN[@]+"${ADMIN[@]}"}

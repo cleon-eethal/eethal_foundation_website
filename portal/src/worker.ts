@@ -6,6 +6,7 @@ import { designs } from "./designs.ts";
 import { HttpError, isLocal, type Env } from "./http.ts";
 import { MAIL_TYPE, mail } from "./mail.ts";
 import { organizations, teams } from "./teams.ts";
+import { translation } from "./translation.ts";
 import { years } from "./years.ts";
 import { volunteers } from "./volunteers.ts";
 
@@ -139,9 +140,10 @@ export default {
       if (signingIn) return await auth(request, env);
       const who = await admin(request, env);
       if (!who) return json({ error: "You are signed out. Reload the page to sign in" }, 401);
-      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations|years|admins|mail)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
+      const [, kind, id = null] = /^\/api\/(volunteers|teams|organizations|years|admins|mail|translation)(?:\/([\w-]+))?$/.exec(url.pathname) ?? [];
       if (kind === "volunteers") return json(await volunteers(env, request, id, who));
       if (kind === "mail") return json(await mail(env, request, id, who));
+      if (kind === "translation") return json(await translation(env, request, id, who));
       if (kind === "admins") return json(await admins(env, request, id, who));
       if (kind === "teams") return json(await teams(env, request, id));
       if (kind === "years") return json(await years(env, request, id));

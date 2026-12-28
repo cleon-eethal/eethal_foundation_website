@@ -11,6 +11,7 @@ import { PERIODS, periodDates } from "./periods.ts";
 import { personPage } from "./person.ts";
 import { nextSort, sortRows, type Sort } from "./sort.ts";
 import { showTeams } from "./teams.ts";
+import { showTranslationSettings, showWorksheetMaker, showWorksheets } from "./translation.ts";
 import { newTabLink, sheetAddress, showYears } from "./years.ts";
 import { showVolunteers } from "./volunteers.ts";
 
@@ -24,7 +25,7 @@ interface Entry {
   minutes: number; source: string; tab: string; cell: string;
 }
 interface Issue { kind: string; message: string; source: string; tab: string; cell: string; google_id: string | null }
-type View = "people" | "teams" | "entries" | "charts" | "issues" | "send" | "papers" | "info" | "manage" | "designs" | "mail" | "years" | "admins";
+type View = "people" | "teams" | "entries" | "charts" | "issues" | "send" | "papers" | "info" | "manage" | "designs" | "mail" | "years" | "admins" | "worksheet" | "worksheets" | "translation";
 
 /** A table column. The cell shows the value unless it says otherwise. */
 interface Column<T> { id: string; title: string; value: (row: T) => string | number | null; cell?: (row: T) => Child; numeric?: boolean; largestFirst?: boolean }
@@ -36,10 +37,11 @@ const sumColumns: Column<Sums>[] = [
   { id: "last", title: "Last", value: (s) => s.last, largestFirst: true },
 ];
 
-/** The two halves of the portal, each with its own row of tabs. */
+/** The parts of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
   { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["send", "Send certificates"], ["issues", "To fix"]] },
-  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["designs", "Certificates"], ["mail", "Email"], ["years", "Years"], ["admins", "Admins"]] },
+  { title: "Translation", tabs: [["worksheet", "New worksheet"], ["worksheets", "Worksheets made"]] },
+  { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["designs", "Certificates"], ["mail", "Email"], ["translation", "Translation"], ["years", "Years"], ["admins", "Admins"]] },
 ];
 // "papers", one volunteer's report and certificates, is reached from their name and has no tab.
 const sectionOf = (view: View) => SECTIONS.find(({ tabs }) => tabs.some(([name]) => name === view)) ?? SECTIONS[0];
@@ -206,14 +208,15 @@ async function start(): Promise<void> {
   async function refresh(): Promise<void> {
     const request = ++latest;
     hideTip();
-    const managing = sectionOf(state.view) === SECTIONS[1];
+    const managing = sectionOf(state.view) !== SECTIONS[0];
     for (const part of [filters, cards, status]) part.classList.toggle("hidden", managing); // they are about hours
     if (managing) {
       drawTabs();
       const page = el("div");
       results.replaceChildren(page);
       try {
-        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : state.view === "designs" ? showDesigns(page) : state.view === "mail" ? showMail(page, gmail) : state.view === "admins" ? showAdmins(page, user) : showTeams(page, () => void loadTeams()));
+        await (state.view === "info" ? showVolunteers(page) : state.view === "years" ? showYears(page) : state.view === "designs" ? showDesigns(page) : state.view === "mail" ? showMail(page, gmail) : state.view === "admins" ? showAdmins(page, user)
+          : state.view === "worksheet" ? showWorksheetMaker(page) : state.view === "worksheets" ? showWorksheets(page) : state.view === "translation" ? showTranslationSettings(page) : showTeams(page, () => void loadTeams()));
       } catch (error) {
         page.replaceChildren(el("p", "p-6 text-red-700", (error as Error).message));
       }

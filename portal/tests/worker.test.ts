@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +11,10 @@ import { reportPdf } from "../../assets/js/portal/report-pdf.ts";
 import { parts } from "../../assets/js/portal/mail-parts.ts";
 import { periodDates } from "../../assets/js/portal/periods.ts";
 import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
+import { linkFromFile, readStory, storyNumber } from "../../assets/js/portal/story.ts";
 import { CONTACTS, VOLUNTEERS, parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
 import { message, periodName, programNames } from "../src/mail.ts";
+import { layout } from "../src/translation.ts";
 import worker from "../src/worker.ts";
 
 const here = import.meta.dirname;
@@ -602,4 +605,111 @@ test("the parts of an email", () => {
   const subject = [...text.matchAll(/=\?UTF-8\?B\?(.+?)\?=/g)].map(([, piece]) => Buffer.from(piece, "base64").toString()).join("");
   assert.equal(subject, "அமுதா அவர்களுக்கு நன்றி, வாழ்த்துகள்");
   assert.match(text, /filename\*=UTF-8''Jos%C3%A9%27s\.pdf/);
+});
+
+test("find the story in a PDF's text", () => {
+  const cover = "The Red\nKite\nAuthor: A. Demo\nIllustrator: B. Demo";
+  const back = ["This book was made possible by Pratham Books' StoryWeaver platform.", "This is a Level 2 book.\n(English)\nThe Red Kite A kite wants\nto fly.\nPratham Books goes digital to weave"];
+  assert.deepEqual(readStory([cover, "A kite sat\non a roof.\n2/4", "3/4", "It had 1/2 a tail.\n4/4", ...back]), {
+    title: "The Red Kite", description: "A kite wants to fly.",
+    pages: [{ page: "2", english: "A kite sat on a roof." }, { page: "4", english: "It had 1/2 a tail." }], // page 3 is only a picture
+  });
+  assert.equal(readStory([cover, "Hello\n2/2", back[0]]).description, "");
+  assert.throws(() => readStory(["An invoice", "Total: 5"]), /does not look like a story/);
+  assert.equal(linkFromFile("353006-fruit-cocktail (1).pdf"), "https://storyweaver.org.in/en/stories/353006-fruit-cocktail");
+  assert.equal(linkFromFile("story.pdf"), "");
+  assert.deepEqual(["https://storyweaver.org.in/en/stories/353006-fruit-cocktail?mode=read", "https://www.storyweaver.org.in/stories/353006", "https://storyweaver.org.in/"].map(storyNumber), ["353006", "353006", ""]);
+});
+
+test("the layout of a worksheet", () => {
+  const { words, requests } = layout(7, "=Title", "https://storyweaver.org.in/en/stories/1-a", [
+    { page: "1", english: "=Title", google: "அ", chatgpt: "ஆ" }, { page: "2", english: "Two  words", google: "", chatgpt: "இ" }]);
+  assert.equal(words, 3);
+  const cells = (requests.find((r: any) => r.updateCells) as any).updateCells.rows.map((r: any) => r.values.map((v: any) => v.userEnteredValue && Object.values(v.userEnteredValue)[0]));
+  assert.deepEqual(cells[2], ["Student Name", "Page #", "English Text", "Tamil Text", "Tamil Suggestion (Google)", "Tamil Suggestion (ChatGPT)", "Teacher Note (Name)"]);
+  assert.deepEqual(cells[4], [undefined, "2", "Two  words", undefined, "", "இ", undefined, '=IF(TRIM(D5)="","",COUNTA(SPLIT(D5," "&CHAR(10))))']);
+  assert.ok(JSON.stringify(requests).includes('{"stringValue":"=Title"}')); // a title is never a formula
+});
+
+test("translation worksheets", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const googleKey = JSON.stringify({ type: "service_account", client_email: "robot@demo.iam", project_id: "demo", private_key: privateKey });
+  const secret = { GOOGLE_CLIENT_SECRET: "shh" };
+  const asked: { address: string; init: any }[] = [];
+  // What the services answer, by a piece of their address. A test can replace one.
+  const usual: Record<string, () => Response> = {
+    "oauth2.googleapis.com": () => Response.json({ access_token: "pass" }),
+    "translateText": () => Response.json({ translations: [{ translatedText: "அ" }, { translatedText: "ஆ" }] }),
+    "chat/completions": () => Response.json({ choices: [{ message: { content: JSON.stringify({ pages: [{ page: 1, tamil: "இ" }, { page: 2, tamil: "ஈ" }] }) } }] }),
+    ":batchUpdate": () => Response.json({}),
+    "sheets.googleapis.com": () => Response.json({ sheets: [{ properties: { sheetId: 7 } }] }),
+    "drive/v3/files/": () => Response.json({ capabilities: { canAddChildren: true } }),
+    "drive/v3/files?": () => Response.json({ id: "sheet-1" }),
+  };
+  const during = async (method: string, path: string, data: unknown, answers: typeof usual = {}, env = {}) => {
+    const realFetch = globalThis.fetch;
+    asked.length = 0;
+    globalThis.fetch = (async (address: string, init: any) => {
+      asked.push({ address, init });
+      const piece = Object.keys(usual).find((p) => address.includes(p));
+      assert.ok(piece, address);
+      return (answers[piece] ?? usual[piece])();
+    }) as any;
+    try {
+      return await change(method, path, data, {}, { ...secret, ...env });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const refusal = () => Response.json({ error: { message: "no such thing" } }, { status: 404 });
+
+  assert.equal((await call("/api/translation", { env: { LOCAL_ADMIN: undefined } })).status, 401);
+  assert.equal((await during("POST", "translation/google", { texts: ["One"] })).status, 409); // not set up
+
+  const given = { google_key: googleKey, folder: "https://drive.google.com/drive/folders/folder-12345", chatgpt_key: "azure-key", chatgpt_address: "https://demo.openai.azure.com/openai/x", chatgpt_deployment: "gpt" };
+  for (const [wrong, reason] of [
+    [{ google_key: "{}" }, /service account key/], [{ google_key: "" }, /Both keys/], [{ folder: "folder" }, /Folder link/],
+    [{ chatgpt_address: "https://evil.example/.openai.azure.com" }, /Azure address/], [{ chatgpt_address: "http://demo.openai.azure.com" }, /Azure address/],
+  ] as [object, RegExp][]) {
+    const { status, body } = await during("PUT", "translation", { ...given, ...wrong });
+    assert.equal(status, 400);
+    assert.match(body.error, reason);
+  }
+  assert.match((await during("PUT", "translation", given, { "drive/v3/files/": () => Response.json({ capabilities: { canAddChildren: false } }) })).body.error, /robot@demo.iam as Editor/);
+  assert.match((await during("PUT", "translation", given, { "chat/completions": refusal })).body.error, /ChatGPT refused: no such thing/);
+  assert.equal((await body("/api/translation")).settings, null); // nothing is saved until both work
+  assert.equal((await during("PUT", "translation", given)).status, 200);
+  const kept = JSON.stringify(await proxy.env.DB.prepare("SELECT * FROM translation_settings").first());
+  assert.ok(!kept.includes("azure-key") && !kept.includes("PRIVATE"));
+  const { settings } = await body("/api/translation");
+  assert.deepEqual([settings.google_email, settings.folder_id, settings.chatgpt_address, "google_key" in settings, "chatgpt_key" in settings], ["robot@demo.iam", "folder-12345", "https://demo.openai.azure.com", false, false]);
+  assert.equal((await during("PUT", "translation", { ...given, google_key: "", chatgpt_key: "", chatgpt_deployment: "gpt-new" })).status, 200); // blank keeps the keys
+  assert.equal(asked.at(-1)!.init.headers["api-key"], "azure-key");
+  assert.match((await during("POST", "translation/google", { texts: ["One"] }, {}, { GOOGLE_CLIENT_SECRET: "changed" })).body.error, /entered again/);
+
+  const texts = ["The Kite", "It flew."];
+  assert.deepEqual((await during("POST", "translation/google", { texts })).body, { tamil: ["அ", "ஆ"] });
+  assert.equal(JSON.parse(asked.at(-1)!.init.body).mimeType, "text/plain");
+  assert.deepEqual((await during("POST", "translation/chatgpt", { texts })).body, { tamil: ["இ", "ஈ"] });
+  assert.equal(JSON.parse(asked[0].init.body).model, "gpt-new");
+  // Pages that are missing or out of order must not end up beside the wrong English.
+  for (const pages of [[{ page: 1, tamil: "இ" }], [{ page: 2, tamil: "ஈ" }, { page: 1, tamil: "இ" }], [{ page: 1, tamil: "இ" }, { page: 2, tamil: " " }]]) {
+    const { status, body } = await during("POST", "translation/chatgpt", { texts }, { "chat/completions": () => Response.json({ choices: [{ message: { content: JSON.stringify({ pages }) } }] }) });
+    assert.equal(status, 502);
+    assert.match(body.error, /did not translate every page/);
+  }
+  assert.equal((await during("POST", "translation/chatgpt", { texts }, { "chat/completions": () => Response.json({ choices: [{ message: { content: "Sorry" } }] }) })).status, 502);
+  assert.equal((await during("POST", "translation/google", { texts: ["One", " "] })).status, 400);
+  assert.equal((await during("POST", "translation/google", { texts: ["x".repeat(25_001)] })).status, 400);
+
+  const story = { title: "The Kite", link: "https://storyweaver.org.in/en/stories/1-kite", pages: [{ page: "1", english: "The Kite", google: "அ", chatgpt: "" }] };
+  assert.equal((await during("POST", "translation/worksheet", { ...story, link: "https://evil.example/" })).status, 400);
+  assert.equal((await during("POST", "translation/worksheet", { ...story, pages: [{ page: "1" }] })).status, 400);
+  assert.equal((await during("POST", "translation/worksheet", story, { ":batchUpdate": refusal })).status, 502);
+  assert.deepEqual([asked.at(-1)!.init.method, asked.at(-1)!.init.body], ["PATCH", '{"trashed":true}']); // no half-made worksheet is left behind
+  assert.deepEqual((await body("/api/translation")).worksheets, []);
+  assert.deepEqual((await during("POST", "translation/worksheet", story)).body, { google_id: "sheet-1" });
+  assert.deepEqual(JSON.parse(asked.find(({ address }) => address.includes("files?"))!.init.body).parents, ["folder-12345"]);
+  const [made] = (await body("/api/translation")).worksheets;
+  assert.deepEqual([made.google_id, made.title, made.words, made.created_by], ["sheet-1", "The Kite", 2, "test"]);
 });

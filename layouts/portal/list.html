@@ -4,7 +4,8 @@
 <div class="section-container py-8">
   <h1 class="text-3xl font-bold text-eethal-600">{{ .Title }}</h1>
   <p id="portal-status" class="mt-1 text-sm text-gray-600" role="status">Loading…</p>
-  <div id="portal"></div>
+  {{ $reader := resources.Get "js/portal/pdf-reader.ts" | js.Build (dict "targetPath" "js/pdf-reader.js" "format" "esm" "target" "es2022" "minify" true) | fingerprint }}
+  <div id="portal" data-pdf-reader="{{ $reader.RelPermalink }}"></div>
   <noscript>This page needs JavaScript.</noscript>
 </div>
 {{ $script := resources.Get "js/portal/main.ts" | js.Build (dict "targetPath" "js/portal.js" "minify" true) | fingerprint }}
