@@ -196,10 +196,25 @@ function readLink(value: unknown): string {
   return link;
 }
 
+/**
+ * "SW2-1701 The Kite": the reading level, then the next number. Stories that StoryWeaver
+ * has verified have a star and numbers of their own, such as "*SW2-2087 The Kite".
+ * names are the files already in the folder. People also name them by hand, with stray spaces.
+ */
+export function nextName(names: string[], level: number, verified: boolean, title: string): string {
+  const numbers = names.flatMap((name) => {
+    const [, star, number] = /^\s*(\*?)\s*SW\s*\d?\s*-\s*(\d+)/i.exec(name) ?? [];
+    return number && Boolean(star) === verified ? [Number(number)] : [];
+  });
+  return `${verified ? "*" : ""}SW${level}-${Math.max(0, ...numbers) + 1} ${title}`;
+}
+
 async function makeSheet(env: Env, given: any, who: string) {
   const title = typeof given?.title === "string" ? given.title.replace(/\s+/g, " ").trim() : "";
   if (!title || title.length > 200) throw new HttpError("The story needs a title of up to 200 letters");
   const link = readLink(given.link);
+  if (![1, 2, 3, 4].includes(given.level)) throw new HttpError("Choose the story's reading level");
+  if (typeof given.verified !== "boolean") throw new HttpError("Say whether the story is verified");
   if (!Array.isArray(given.pages) || !given.pages.length || given.pages.length > MAX_PAGES) throw new HttpError("The story has no pages, or too many");
   const pages: Page[] = given.pages.map((p: any) => {
     const [page, english, google, chatgpt] = [p?.page, p?.english, p?.google, p?.chatgpt].map((value) => {
@@ -210,7 +225,11 @@ async function makeSheet(env: Env, given: any, who: string) {
   });
   const { google_key, folder_id } = await settings(env);
   const token = await googleToken(readGoogleKey(await open(env, GOOGLE_PURPOSE, google_key)));
-  const { id } = await google(token, `${DRIVE}?supportsAllDrives=true&fields=id`, { name: title, mimeType: "application/vnd.google-apps.spreadsheet", parents: [folder_id] });
+  // The newest thousand are enough, because the numbers only go up.
+  const { files } = await google(token, `${DRIVE}?${new URLSearchParams({ q: `'${folder_id}' in parents and trashed = false`, orderBy: "createdTime desc", pageSize: "1000",
+    fields: "files(name)", supportsAllDrives: "true", includeItemsFromAllDrives: "true" })}`);
+  const name = nextName(files.map((f: { name: string }) => f.name), given.level, given.verified, title);
+  const { id } = await google(token, `${DRIVE}?supportsAllDrives=true&fields=id`, { name, mimeType: "application/vnd.google-apps.spreadsheet", parents: [folder_id] });
   let words: number;
   try {
     // A new spreadsheet's only tab does not always have the number 0.
@@ -223,8 +242,8 @@ async function makeSheet(env: Env, given: any, who: string) {
     await fetch(`${DRIVE}/${id}?supportsAllDrives=true`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: '{"trashed":true}' }).catch(() => {});
     throw error;
   }
-  await env.DB.prepare("INSERT INTO worksheets (google_id, title, link, words, created_at, created_by) VALUES (?, ?, ?, ?, datetime('now'), ?)").bind(id, title, link, words, who).run();
-  return { google_id: id };
+  await env.DB.prepare("INSERT INTO worksheets (google_id, title, link, words, created_at, created_by) VALUES (?, ?, ?, ?, datetime('now'), ?)").bind(id, name, link, words, who).run();
+  return { google_id: id, name };
 }
 
 // ---- Settings ----

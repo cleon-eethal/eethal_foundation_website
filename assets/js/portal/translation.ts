@@ -2,7 +2,7 @@
 
 import { localTime } from "./email.ts";
 import { linkFromFile, readStory, storyNumber, type Story } from "./story.ts";
-import { Editor, LINK, PRIMARY, SECONDARY, button, el, field, get, input, send, table } from "./ui.ts";
+import { Editor, LINK, PRIMARY, SECONDARY, button, el, field, get, input, select, send, table } from "./ui.ts";
 import { newTabLink, sheetAddress } from "./years.ts";
 
 interface Settings { google_email: string; folder_id: string; chatgpt_address: string; chatgpt_deployment: string; updated_at: string; updated_by: string }
@@ -77,6 +77,10 @@ function storyForm(found: Story, address: string, worksheets: Worksheet[]): HTML
   const link = input("url");
   link.value = address;
   link.placeholder = "https://storyweaver.org.in/en/stories/…";
+  const level = select("Choose a level", ["1", "2", "3", "4"].map((n) => [n, `Level ${n}`]));
+  level.value = found.level ? String(found.level) : "";
+  const verified = input("checkbox");
+  verified.className = "rounded border-gray-300 text-eethal-600";
   const made = el("p", "text-sm text-amber-900 sm:col-span-2");
   const checkMade = () => {
     const number = storyNumber(link.value);
@@ -138,7 +142,7 @@ function storyForm(found: Story, address: string, worksheets: Worksheet[]): HTML
     translate.classList.toggle("hidden", !left);
     create.classList.toggle("hidden", !some);
     translate.disabled = create.disabled = waiting || creating;
-    link.disabled = creating;
+    for (const node of [link, level, verified]) node.disabled = creating;
     note.textContent = creating ? "Creating the worksheet…" : waiting ? "Translating…" : some && left ? "Anything still missing will be blank in the worksheet." : "";
   }
 
@@ -184,15 +188,16 @@ function storyForm(found: Story, address: string, worksheets: Worksheet[]): HTML
   }
 
   async function makeWorksheet(): Promise<void> {
-    error.textContent = "";
+    error.textContent = level.value ? "" : "Choose the reading level.";
+    if (error.textContent) return level.focus();
     creating = true;
     draw();
     try {
-      const { google_id } = await send<{ google_id: string }>("POST", "translation/worksheet", {
-        title: title.value, link: link.value,
+      const { google_id, name } = await send<{ google_id: string; name: string }>("POST", "translation/worksheet", {
+        title: title.value, link: link.value, level: Number(level.value), verified: verified.checked,
         pages: included().map((r) => ({ page: r.page, english: r.text.value.trim(), google: tamilOf(r, "google") ?? "", chatgpt: tamilOf(r, "chatgpt") ?? "" })),
       });
-      form.replaceChildren(el("p", "text-sm text-green-800", `Created the worksheet for ${title.value.trim()}. `), el("p", "mt-3", newTabLink("Open the worksheet", sheetAddress(google_id))));
+      form.replaceChildren(el("p", "text-sm text-green-800", `Created “${name}”.`), el("p", "mt-3", newTabLink("Open the worksheet", sheetAddress(google_id))));
     } catch (reason) {
       creating = false;
       draw();
@@ -202,7 +207,9 @@ function storyForm(found: Story, address: string, worksheets: Worksheet[]): HTML
 
   const form = el("section", "border-t border-gray-200 p-4",
     el("p", "mb-4 text-sm text-gray-700", "Check the English against the story, and correct it if needed. A page left blank is not included."),
-    el("div", "grid gap-4 sm:grid-cols-2", field("Title", title), field("StoryWeaver link", link), titleRow.node, made),
+    el("div", "grid gap-4 sm:grid-cols-2", field("Title", title), field("StoryWeaver link", link), titleRow.node, field("Reading level", level),
+      el("div", "text-sm", el("label", "flex items-center gap-2 font-medium text-gray-700 sm:mt-7", verified, "Verified story"),
+        el("p", "mt-1 text-gray-600", "The worksheet gets the next number, such as SW2-1701, or *SW2-2087 if verified.")), made),
     ...boxes.map(({ page, text, node }) => el("div", "mt-4 grid gap-4 border-t border-gray-100 pt-4 lg:grid-cols-2", field(page === "Description" ? page : `Page ${page}`, text), node)),
     error, actions);
   draw();

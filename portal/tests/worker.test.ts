@@ -14,7 +14,7 @@ import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
 import { linkFromFile, readStory, storyNumber } from "../../assets/js/portal/story.ts";
 import { CONTACTS, VOLUNTEERS, parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
 import { message, periodName, programNames } from "../src/mail.ts";
-import { layout, sealKeys, tried } from "../src/translation.ts";
+import { layout, nextName, sealKeys, tried } from "../src/translation.ts";
 import worker from "../src/worker.ts";
 
 const here = import.meta.dirname;
@@ -611,14 +611,22 @@ test("find the story in a PDF's text", () => {
   const cover = "The Red\nKite\nAuthor: A. Demo\nIllustrator: B. Demo";
   const back = ["This book was made possible by Pratham Books' StoryWeaver platform.", "This is a Level 2 book.\n(English)\nThe Red Kite A kite wants\nto fly.\nPratham Books goes digital to weave"];
   assert.deepEqual(readStory([cover, "A kite sat\non a roof.\n2/4", "3/4", "It had 1/2 a tail.\n4/4", ...back]), {
-    title: "The Red Kite", description: "A kite wants to fly.",
+    title: "The Red Kite", level: 2, description: "A kite wants to fly.",
     pages: [{ page: "2", english: "A kite sat on a roof." }, { page: "4", english: "It had 1/2 a tail." }], // page 3 is only a picture
   });
   assert.equal(readStory([cover, "Hello\n2/2", back[0]]).description, "");
+  assert.equal(readStory([cover.replace("Author:", "Original Publisher: Demo\nAuthor:"), "Hello\n2/2", back[0]]).title, "The Red Kite");
   assert.throws(() => readStory(["An invoice", "Total: 5"]), /does not look like a story/);
   assert.equal(linkFromFile("353006-fruit-cocktail (1).pdf"), "https://storyweaver.org.in/en/stories/353006-fruit-cocktail");
   assert.equal(linkFromFile("story.pdf"), "");
   assert.deepEqual(["https://storyweaver.org.in/en/stories/353006-fruit-cocktail?mode=read", "https://www.storyweaver.org.in/stories/353006", "https://storyweaver.org.in/"].map(storyNumber), ["353006", "353006", ""]);
+});
+
+test("the name of a worksheet", () => {
+  const names = ["SW4-1700 Machines", " SW2- 1463 Tough Times ", "SW3 - 909 Colours", "*SW2-2086 Khuavang", "  *SW3-2067 The Plot", "Untitled 9999", "SWIM-5000", "SW4-882*  Old"];
+  assert.equal(nextName(names, 2, false, "The Kite"), "SW2-1701 The Kite");
+  assert.equal(nextName(names, 3, true, "The Kite"), "*SW3-2087 The Kite");
+  assert.equal(nextName(["Untitled"], 1, false, "The Kite"), "SW1-1 The Kite");
 });
 
 test("the layout of a worksheet", () => {
@@ -644,6 +652,7 @@ test("translation worksheets", async () => {
     ":batchUpdate": () => Response.json({}),
     "sheets.googleapis.com": () => Response.json({ sheets: [{ properties: { sheetId: 7 } }] }),
     "drive/v3/files/": () => Response.json({ capabilities: { canAddChildren: true } }),
+    "drive/v3/files?q=": () => Response.json({ files: [{ name: "SW4-41 Old" }, { name: "*SW1-90 Star" }] }),
     "drive/v3/files?": () => Response.json({ id: "sheet-1" }),
   };
   const pretend = async <T>(answers: Partial<typeof usual>, run: () => Promise<T>): Promise<T> => {
@@ -718,14 +727,16 @@ test("translation worksheets", async () => {
   assert.equal((await during("POST", "translation/google", { texts: ["One", " "] })).status, 400);
   assert.equal((await during("POST", "translation/google", { texts: ["x".repeat(25_001)] })).status, 400);
 
-  const story = { title: "The Kite", link: "https://storyweaver.org.in/en/stories/1-kite", pages: [{ page: "1", english: "The Kite", google: "அ", chatgpt: "" }] };
+  const story = { title: "The Kite", link: "https://storyweaver.org.in/en/stories/1-kite", level: 2, verified: false, pages: [{ page: "1", english: "The Kite", google: "அ", chatgpt: "" }] };
   assert.equal((await during("POST", "translation/worksheet", { ...story, link: "https://evil.example/" })).status, 400);
   assert.equal((await during("POST", "translation/worksheet", { ...story, pages: [{ page: "1" }] })).status, 400);
   assert.equal((await during("POST", "translation/worksheet", story, { ":batchUpdate": refusal })).status, 502);
   assert.deepEqual([asked.at(-1)!.init.method, asked.at(-1)!.init.body], ["PATCH", '{"trashed":true}']); // no half-made worksheet is left behind
   assert.deepEqual((await body("/api/translation")).worksheets, []);
-  assert.deepEqual((await during("POST", "translation/worksheet", story)).body, { google_id: "sheet-1" });
-  assert.deepEqual(JSON.parse(asked.find(({ address }) => address.includes("files?"))!.init.body).parents, ["folder-67890"]);
+  assert.deepEqual((await during("POST", "translation/worksheet", story)).body, { google_id: "sheet-1", name: "SW2-42 The Kite" });
+  const request = JSON.parse(asked.find(({ address, init }) => address.includes("files?") && init.method === "POST")!.init.body);
+  assert.deepEqual([request.name, request.parents], ["SW2-42 The Kite", ["folder-67890"]]);
+  for (const wrong of [{ level: 0 }, { level: "2" }, { verified: undefined }]) assert.equal((await during("POST", "translation/worksheet", { ...story, ...wrong })).status, 400);
   const [made] = (await body("/api/translation")).worksheets;
-  assert.deepEqual([made.google_id, made.title, made.words, made.created_by], ["sheet-1", "The Kite", 2, "test"]);
+  assert.deepEqual([made.google_id, made.title, made.words, made.created_by], ["sheet-1", "SW2-42 The Kite", 2, "test"]);
 });
