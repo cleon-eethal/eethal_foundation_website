@@ -14,6 +14,19 @@ const folderAddress = (id: string) => `https://drive.google.com/drive/folders/${
 const SERVICES = [["google", "Google"], ["chatgpt", "ChatGPT"]] as const;
 type Service = (typeof SERVICES)[number][0];
 
+/** One service's translation of one row. */
+interface Cell {
+  waiting: boolean; problem?: string;
+  /** The Tamil, and the English it was made from. */
+  tamil?: string; english?: string;
+  /** The version shown before this one, and whether this one is from Google's other model. */
+  spare?: string; other?: boolean;
+}
+interface Row { page: string; text: HTMLInputElement | HTMLTextAreaElement; node: HTMLElement; cells: Record<Service, Cell> }
+
+/** Nothing if the English has changed since. Undoing the change brings the Tamil back. */
+const tamilOf = ({ text, cells }: Row, service: Service) => (cells[service].english === text.value.trim() ? cells[service].tamil : undefined);
+
 async function readFile(file: File): Promise<Story> {
   const { readPdf } = await import(document.getElementById("portal")!.dataset.pdfReader!) as typeof import("./pdf-reader.ts");
   let texts: string[];
@@ -53,7 +66,7 @@ export async function showWorksheetMaker(root: HTMLElement): Promise<void> {
     }
   });
   root.replaceChildren(
-    el("section", "p-4", el("p", "mb-3 text-sm text-gray-700", "Download the story's PDF from StoryWeaver, then choose it here. Nothing is sent until you ask for suggestions."),
+    el("section", "p-4", el("p", "mb-3 text-sm text-gray-700", "Download the story's PDF from StoryWeaver, then choose it here. Nothing is sent until you ask for translations."),
       el("div", "max-w-md", field("Story PDF", file)), problem), story);
 }
 
@@ -74,96 +87,123 @@ function storyForm(found: Story, address: string, worksheets: Worksheet[]): HTML
   checkMade();
 
   // The title is page 1 and the description comes last, as volunteers expect.
-  let tamil: Partial<Record<Service, string[]>> = {};
-  let asked: { page: string; english: string }[] = [];
-  const box = (page: string, english: string) => {
+  const row = (page: string, text: HTMLInputElement | HTMLTextAreaElement, className = ""): Row => {
+    const made: Row = { page, text, node: el("div", `grid content-start gap-4 text-sm sm:grid-cols-2 ${className}`), cells: { google: { waiting: false }, chatgpt: { waiting: false } } };
+    text.addEventListener("input", () => draw());
+    return made;
+  };
+  const titleRow = row("1", title, "sm:col-span-2");
+  const boxes = [...found.pages, { page: "Description", english: found.description }].map(({ page, english }) => {
     const text = document.createElement("textarea");
     text.value = english;
     text.rows = Math.min(8, Math.max(2, Math.ceil(english.length / 60)));
-    text.addEventListener("input", forget);
-    return { page, text, suggestions: el("div", "grid gap-4 text-sm sm:grid-cols-2") };
-  };
-  const boxes = [...found.pages.map(({ page, english }) => box(page, english)), box("Description", found.description)];
-  const titleRow = { page: "1", text: title, suggestions: el("div", "grid gap-4 text-sm sm:grid-cols-2 sm:col-span-2") };
-  title.addEventListener("input", forget);
+    return row(page, text);
+  });
   const rows = [titleRow, ...boxes];
+  const included = () => rows.filter(({ text }) => text.value.trim());
+  const missing = (service: Service) => included().filter((r) => !tamilOf(r, service));
 
-  const error = el("div", "mt-3 text-sm text-red-700");
+  const error = el("p", "mt-3 text-sm text-red-700");
   error.setAttribute("role", "alert");
-  const suggest = button("Get suggestions", PRIMARY, () => void getSuggestions(SERVICES.map(([service]) => service)));
+  const translate = button("", PRIMARY, () => void translateMissing());
   const create = button("Create worksheet", PRIMARY, () => void makeWorksheet());
   const note = el("p", "text-sm text-gray-600");
   note.setAttribute("role", "status");
-  const actions = el("div", "mt-4 flex flex-wrap items-center gap-3", suggest, create, note);
+  const actions = el("div", "mt-4 flex flex-wrap items-center gap-3", translate, create, note);
+  let creating = false;
 
-  /** Suggestions for text that has since changed would be wrong. */
-  function forget(): void {
-    tamil = {};
-    asked = [];
-    error.replaceChildren();
-    draw();
+  function drawRow(r: Row, started: boolean): void {
+    r.text.disabled = creating || SERVICES.some(([service]) => r.cells[service].waiting);
+    const name = r.page === "Description" ? "the description" : r === titleRow ? "the title" : `page ${r.page}`;
+    r.node.replaceChildren(...(started && r.text.value.trim() ? SERVICES.map(([service, title]) => {
+      const { waiting, problem } = r.cells[service];
+      const text = tamilOf(r, service);
+      const again = button(waiting ? "Translating…" : text ? "↻ Another version" : "Translate", `${LINK} disabled:text-gray-500 disabled:no-underline`, () => void translateRows(service, [r], Boolean(text)));
+      again.disabled = waiting || creating;
+      again.dataset.service = service;
+      again.setAttribute("aria-label", `${text ? "Another" : "Get a"} ${title} translation of ${name}`);
+      return el("div", "", el("div", "flex flex-wrap items-baseline justify-between gap-x-3", el("span", "font-medium text-gray-600", title), again),
+        ...(text ? [el("p", "whitespace-pre-wrap text-gray-900", text)] : []), ...(problem ? [el("p", "text-red-700", problem)] : []));
+    }) : []));
   }
 
-  function draw(message = ""): void {
-    for (const row of rows) {
-      const at = asked.findIndex(({ page }) => page === row.page);
-      row.suggestions.replaceChildren(...SERVICES.flatMap(([service, name]) => {
-        const text = at < 0 ? undefined : tamil[service]?.[at];
-        return text ? [el("div", "", el("p", "font-medium text-gray-600", name), el("p", "whitespace-pre-wrap text-gray-900", text))] : [];
-      }));
-    }
-    const some = SERVICES.some(([service]) => tamil[service]);
-    suggest.className = some ? SECONDARY : PRIMARY;
-    suggest.textContent = some ? "Get new suggestions" : "Get suggestions";
+  function draw(): void {
+    const started = rows.some((r) => SERVICES.some(([service]) => r.cells[service].tamil || r.cells[service].waiting || r.cells[service].problem));
+    for (const r of rows) drawRow(r, started);
+    const some = rows.some((r) => SERVICES.some(([service]) => tamilOf(r, service)));
+    const left = new Set(SERVICES.flatMap(([service]) => missing(service))).size;
+    const waiting = rows.some((r) => SERVICES.some(([service]) => r.cells[service].waiting));
+    translate.textContent = some ? `Translate the ${left === 1 ? "page" : `${left} pages`} still missing` : "Get AI translations";
+    translate.className = some ? SECONDARY : PRIMARY;
+    translate.classList.toggle("hidden", !left);
     create.classList.toggle("hidden", !some);
-    note.textContent = message;
+    translate.disabled = create.disabled = waiting || creating;
+    link.disabled = creating;
+    note.textContent = creating ? "Creating the worksheet…" : waiting ? "Translating…" : some && left ? "Anything still missing will be blank in the worksheet." : "";
   }
 
-  /** Nothing may be edited while waiting, so the answers belong to the text that is shown. */
-  function busy(waiting: boolean): void {
-    for (const node of [suggest, create, link, ...rows.map(({ text }) => text)]) node.disabled = waiting;
+  /** Ask one service about some rows. another asks for a different version of what is there. */
+  async function translateRows(service: Service, wanted: Row[], another = false): Promise<void> {
+    const cells = wanted.map((r) => r.cells[service]);
+    const [cell] = cells;
+    // Google only has two versions, so going back to one already seen needs no request.
+    if (service === "google" && another && cell.spare) {
+      [cell.tamil, cell.spare, cell.other] = [cell.spare, cell.tamil, !cell.other];
+      draw();
+      return focusButton(wanted[0], service);
+    }
+    const story = included();
+    const english = wanted.map(({ text }) => text.value.trim());
+    const other = another && !cell.other;
+    for (const c of cells) Object.assign(c, { waiting: true, problem: undefined });
+    draw();
+    try {
+      const { tamil } = await send<{ tamil: string[] }>("POST", `translation/${service}`, service === "google" ? { texts: english, other }
+        : { texts: story.map(({ text }) => text.value.trim()), tamil: story.map((r) => tamilOf(r, service) ?? ""), only: wanted.map((r) => story.indexOf(r) + 1) });
+      cells.forEach((c, i) => Object.assign(c, { spare: another ? c.tamil : undefined, tamil: tamil[i], english: english[i], other }));
+    } catch (reason) {
+      for (const c of cells) c.problem = (reason as Error).message;
+    }
+    for (const c of cells) c.waiting = false;
+    draw();
+    if (another) focusButton(wanted[0], service);
   }
 
-  async function getSuggestions(services: Service[]): Promise<void> {
-    const current = rows.map(({ page, text }) => ({ page, english: text.value.trim() })).filter(({ english }) => english);
-    error.replaceChildren();
-    if (!title.value.trim()) return error.replaceChildren("Enter the title.");
-    asked = current;
-    for (const service of services) delete tamil[service];
-    busy(true);
-    draw("Translating the whole story. This can take a minute…");
-    const texts = asked.map(({ english }) => english);
-    const answers = await Promise.allSettled(services.map(async (service) => {
-      tamil[service] = (await send<{ tamil: string[] }>("POST", `translation/${service}`, { texts })).tamil;
+  /** The button that was pressed has been drawn again. */
+  function focusButton(r: Row, service: Service): void {
+    if (document.activeElement === document.body) r.node.querySelector<HTMLElement>(`[data-service="${service}"]`)?.focus();
+  }
+
+  async function translateMissing(): Promise<void> {
+    error.textContent = title.value.trim() ? "" : "Enter the title.";
+    if (error.textContent) return;
+    await Promise.all(SERVICES.map(([service]) => {
+      const wanted = missing(service);
+      return wanted.length ? translateRows(service, wanted) : null;
     }));
-    busy(false);
-    const failed = services.filter((_, i) => answers[i].status === "rejected");
-    error.replaceChildren(...answers.flatMap((answer) => (answer.status === "rejected" ? [el("p", "", (answer.reason as Error).message)] : [])),
-      ...(failed.length ? [button("Try again", `mt-1 ${LINK}`, () => void getSuggestions(failed))] : []));
-    draw(failed.length === 1 && Object.keys(tamil).length ? "You can still create the worksheet. The missing column will be blank." : "");
   }
 
   async function makeWorksheet(): Promise<void> {
-    error.replaceChildren();
-    busy(true);
-    note.textContent = "Creating the worksheet…";
+    error.textContent = "";
+    creating = true;
+    draw();
     try {
       const { google_id } = await send<{ google_id: string }>("POST", "translation/worksheet", {
         title: title.value, link: link.value,
-        pages: asked.map((row, i) => ({ ...row, google: tamil.google?.[i] ?? "", chatgpt: tamil.chatgpt?.[i] ?? "" })),
+        pages: included().map((r) => ({ page: r.page, english: r.text.value.trim(), google: tamilOf(r, "google") ?? "", chatgpt: tamilOf(r, "chatgpt") ?? "" })),
       });
       form.replaceChildren(el("p", "text-sm text-green-800", `Created the worksheet for ${title.value.trim()}. `), el("p", "mt-3", newTabLink("Open the worksheet", sheetAddress(google_id))));
     } catch (reason) {
-      busy(false);
-      note.textContent = "";
-      error.replaceChildren((reason as Error).message);
+      creating = false;
+      draw();
+      error.textContent = (reason as Error).message;
     }
   }
 
   const form = el("section", "border-t border-gray-200 p-4",
     el("p", "mb-4 text-sm text-gray-700", "Check the English against the story, and correct it if needed. A page left blank is not included."),
-    el("div", "grid gap-4 sm:grid-cols-2", field("Title", title), field("StoryWeaver link", link), titleRow.suggestions, made),
-    ...boxes.map(({ page, text, suggestions }) => el("div", "mt-4 grid gap-4 border-t border-gray-100 pt-4 lg:grid-cols-2", field(page === "Description" ? page : `Page ${page}`, text), suggestions)),
+    el("div", "grid gap-4 sm:grid-cols-2", field("Title", title), field("StoryWeaver link", link), titleRow.node, made),
+    ...boxes.map(({ page, text, node }) => el("div", "mt-4 grid gap-4 border-t border-gray-100 pt-4 lg:grid-cols-2", field(page === "Description" ? page : `Page ${page}`, text), node)),
     error, actions);
   draw();
   return form;

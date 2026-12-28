@@ -111,7 +111,10 @@ The portal can send from the account but cannot read it. Connect it again after 
 **Translation > New worksheet** turns a story's PDF from StoryWeaver into a Google Sheet for volunteers and teachers:
 
 1. Choose the PDF. The browser reads the title, pages and description, and works out the link from the file's name. Correct anything that was misread.
-2. **Get suggestions** asks Google and ChatGPT to translate the whole story. If one fails, it can be tried again by itself.
+2. **Get AI translations** asks Google and ChatGPT to translate the whole story. After that, only what is needed is sent:
+   - **↻ Another version** changes one page from one of them. ChatGPT writes a new version that still fits the story. Google always answers the same text in the same way, so its button switches between its two models.
+   - Changing a page's English only clears that page. Undoing the change brings its Tamil back.
+   - Anything that failed or changed can be translated by itself, or all together with the button at the end.
 3. **Create worksheet** makes the sheet in the Google Drive folder. Volunteers get the folder's own sharing.
 
 **Worksheets made** lists them, and a story that already has one is pointed out. Worksheets made before this, or by hand, are not known here.

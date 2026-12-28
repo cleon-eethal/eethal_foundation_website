@@ -704,6 +704,17 @@ test("translation worksheets", async () => {
     assert.match(body.error, /did not translate every page/);
   }
   assert.equal((await during("POST", "translation/chatgpt", { texts }, { "chat/completions": () => Response.json({ choices: [{ message: { content: "Sorry" } }] }) })).status, 502);
+  // Another version of one page, with the rest of the story for context.
+  const model = () => JSON.parse(asked.at(-1)!.init.body).model.split("/").at(-1);
+  await during("POST", "translation/google", { texts });
+  assert.equal(model(), "translation-llm");
+  await during("POST", "translation/google", { texts, other: true });
+  assert.equal(model(), "nmt");
+  const answerWith = (...pages: object[]) => ({ "chat/completions": () => Response.json({ choices: [{ message: { content: JSON.stringify({ pages }) } }] }) });
+  assert.deepEqual((await during("POST", "translation/chatgpt", { texts, tamil: ["", "ஈ"], only: [2] }, answerWith({ page: 2, tamil: "உ" }))).body, { tamil: ["உ"] });
+  assert.deepEqual(JSON.parse(JSON.parse(asked[0].init.body).messages[1].content), { pages: [{ page: 1, english: "The Kite" }, { page: 2, english: "It flew.", tamil: "ஈ" }], translate: [2] });
+  assert.equal((await during("POST", "translation/chatgpt", { texts, only: [2] }, answerWith({ page: 1, tamil: "இ" }))).status, 502); // the wrong page
+  for (const wrong of [{ only: [] }, { only: [3] }, { only: [1, 1] }, { only: 1 }, { tamil: ["இ"] }, { tamil: [1, 2] }]) assert.equal((await during("POST", "translation/chatgpt", { texts, ...wrong })).status, 400);
   assert.equal((await during("POST", "translation/google", { texts: ["One", " "] })).status, 400);
   assert.equal((await during("POST", "translation/google", { texts: ["x".repeat(25_001)] })).status, 400);
 
