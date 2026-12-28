@@ -14,7 +14,7 @@ import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
 import { linkFromFile, readStory, storyNumber } from "../../assets/js/portal/story.ts";
 import { CONTACTS, VOLUNTEERS, parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
 import { message, periodName, programNames } from "../src/mail.ts";
-import { layout } from "../src/translation.ts";
+import { layout, sealKeys, tried } from "../src/translation.ts";
 import worker from "../src/worker.ts";
 
 const here = import.meta.dirname;
@@ -646,7 +646,7 @@ test("translation worksheets", async () => {
     "drive/v3/files/": () => Response.json({ capabilities: { canAddChildren: true } }),
     "drive/v3/files?": () => Response.json({ id: "sheet-1" }),
   };
-  const during = async (method: string, path: string, data: unknown, answers: typeof usual = {}, env = {}) => {
+  const pretend = async <T>(answers: Partial<typeof usual>, run: () => Promise<T>): Promise<T> => {
     const realFetch = globalThis.fetch;
     asked.length = 0;
     globalThis.fetch = (async (address: string, init: any) => {
@@ -656,36 +656,41 @@ test("translation worksheets", async () => {
       return (answers[piece] ?? usual[piece])();
     }) as any;
     try {
-      return await change(method, path, data, {}, { ...secret, ...env });
+      return await run();
     } finally {
       globalThis.fetch = realFetch;
     }
   };
+  const during = (method: string, path: string, data: unknown, answers: Partial<typeof usual> = {}, env = {}) =>
+    pretend(answers, () => change(method, path, data, {}, { ...secret, ...env }));
   const refusal = () => Response.json({ error: { message: "no such thing" } }, { status: 404 });
 
   assert.equal((await call("/api/translation", { env: { LOCAL_ADMIN: undefined } })).status, 401);
   assert.equal((await during("POST", "translation/google", { texts: ["One"] })).status, 409); // not set up
 
-  const given = { google_key: googleKey, folder: "https://drive.google.com/drive/folders/folder-12345", chatgpt_key: "azure-key", chatgpt_address: "https://demo.openai.azure.com/openai/x", chatgpt_deployment: "gpt" };
+  // The keys come from the command line, which tries them first.
+  const setup = { googleKey, chatGptKey: "azure-key", folder: "https://drive.google.com/drive/folders/folder-12345", address: "https://demo.openai.azure.com/openai/x", deployment: "gpt" };
+  const trying = (changes: object, answers = {}) => pretend(answers, () => tried({ ...setup, ...changes }));
   for (const [wrong, reason] of [
-    [{ google_key: "{}" }, /service account key/], [{ google_key: "" }, /Both keys/], [{ folder: "folder" }, /Folder link/],
-    [{ chatgpt_address: "https://evil.example/.openai.azure.com" }, /Azure address/], [{ chatgpt_address: "http://demo.openai.azure.com" }, /Azure address/],
-  ] as [object, RegExp][]) {
-    const { status, body } = await during("PUT", "translation", { ...given, ...wrong });
-    assert.equal(status, 400);
-    assert.match(body.error, reason);
-  }
-  assert.match((await during("PUT", "translation", given, { "drive/v3/files/": () => Response.json({ capabilities: { canAddChildren: false } }) })).body.error, /robot@demo.iam as Editor/);
-  assert.match((await during("PUT", "translation", given, { "chat/completions": refusal })).body.error, /ChatGPT refused: no such thing/);
-  assert.equal((await body("/api/translation")).settings, null); // nothing is saved until both work
-  assert.equal((await during("PUT", "translation", given)).status, 200);
-  const kept = JSON.stringify(await proxy.env.DB.prepare("SELECT * FROM translation_settings").first());
-  assert.ok(!kept.includes("azure-key") && !kept.includes("PRIVATE"));
+    [{ googleKey: "{}" }, /service account key/], [{ chatGptKey: "" }, /not an Azure key/], [{ folder: "folder" }, /Folder link/], [{ deployment: "" }, /deployment name/],
+    [{ address: "https://evil.example/.openai.azure.com" }, /Azure address/], [{ address: "http://demo.openai.azure.com" }, /Azure address/],
+  ] as [object, RegExp][]) await assert.rejects(trying(wrong), reason);
+  await assert.rejects(trying({}, { "drive/v3/files/": () => Response.json({ capabilities: { canAddChildren: false } }) }), /robot@demo.iam as Editor/);
+  await assert.rejects(trying({}, { "chat/completions": refusal }), /ChatGPT refused: no such thing/);
+  assert.deepEqual(await trying({}), { folder: "folder-12345", address: "https://demo.openai.azure.com", deployment: "gpt", email: "robot@demo.iam" });
+
+  const change1 = { folder: "https://drive.google.com/drive/folders/folder-67890", chatgpt_deployment: "gpt-new" };
+  assert.equal((await during("PUT", "translation", change1)).status, 409); // the page cannot set it up
+  const sealed = await sealKeys(secret as any, googleKey, "azure-key");
+  assert.ok(!JSON.stringify(sealed).includes("azure-key") && !JSON.stringify(sealed).includes("PRIVATE"));
+  await proxy.env.DB.prepare("INSERT INTO translation_settings VALUES (1, ?, 'robot@demo.iam', 'folder-12345', ?, 'https://demo.openai.azure.com', 'gpt', datetime('now'), 'command line')").bind(sealed.google, sealed.chatGpt).run();
   const { settings } = await body("/api/translation");
-  assert.deepEqual([settings.google_email, settings.folder_id, settings.chatgpt_address, "google_key" in settings, "chatgpt_key" in settings], ["robot@demo.iam", "folder-12345", "https://demo.openai.azure.com", false, false]);
-  assert.equal((await during("PUT", "translation", { ...given, google_key: "", chatgpt_key: "", chatgpt_deployment: "gpt-new" })).status, 200); // blank keeps the keys
-  assert.equal(asked.at(-1)!.init.headers["api-key"], "azure-key");
-  assert.match((await during("POST", "translation/google", { texts: ["One"] }, {}, { GOOGLE_CLIENT_SECRET: "changed" })).body.error, /entered again/);
+  assert.deepEqual([settings.google_email, settings.folder_id, "google_key" in settings, "chatgpt_key" in settings], ["robot@demo.iam", "folder-12345", false, false]);
+  assert.equal((await during("PUT", "translation", change1, { "chat/completions": refusal })).status, 502); // tried before it is saved
+  assert.equal((await body("/api/translation")).settings.chatgpt_deployment, "gpt");
+  assert.equal((await during("PUT", "translation", { ...change1, chatgpt_key: "other", chatgpt_address: "https://other.openai.azure.com" })).status, 200);
+  assert.deepEqual([asked.at(-1)!.init.headers["api-key"], new URL(asked.at(-1)!.address).host], ["azure-key", "demo.openai.azure.com"]); // the page cannot change these
+  assert.match((await during("POST", "translation/google", { texts: ["One"] }, {}, { GOOGLE_CLIENT_SECRET: "changed" })).body.error, /set again/);
 
   const texts = ["The Kite", "It flew."];
   assert.deepEqual((await during("POST", "translation/google", { texts })).body, { tamil: ["அ", "ஆ"] });
@@ -709,7 +714,7 @@ test("translation worksheets", async () => {
   assert.deepEqual([asked.at(-1)!.init.method, asked.at(-1)!.init.body], ["PATCH", '{"trashed":true}']); // no half-made worksheet is left behind
   assert.deepEqual((await body("/api/translation")).worksheets, []);
   assert.deepEqual((await during("POST", "translation/worksheet", story)).body, { google_id: "sheet-1" });
-  assert.deepEqual(JSON.parse(asked.find(({ address }) => address.includes("files?"))!.init.body).parents, ["folder-12345"]);
+  assert.deepEqual(JSON.parse(asked.find(({ address }) => address.includes("files?"))!.init.body).parents, ["folder-67890"]);
   const [made] = (await body("/api/translation")).worksheets;
   assert.deepEqual([made.google_id, made.title, made.words, made.created_by], ["sheet-1", "The Kite", 2, "test"]);
 });

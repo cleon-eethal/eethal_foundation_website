@@ -9,6 +9,7 @@ interface Settings { google_email: string; folder_id: string; chatgpt_address: s
 interface Worksheet { google_id: string; title: string; link: string; words: number; created_at: string; created_by: string }
 interface Translation { settings: Settings | null; worksheets: Worksheet[] }
 
+const NOT_SET_UP = "Translation has not been set up on this site yet. It is done once, for every admin; see “Translation worksheets” in portal/README.md.";
 const folderAddress = (id: string) => `https://drive.google.com/drive/folders/${encodeURIComponent(id)}`;
 const SERVICES = [["google", "Google"], ["chatgpt", "ChatGPT"]] as const;
 type Service = (typeof SERVICES)[number][0];
@@ -27,7 +28,7 @@ async function readFile(file: File): Promise<Story> {
 export async function showWorksheetMaker(root: HTMLElement): Promise<void> {
   const { settings, worksheets } = await get<Translation>("translation");
   if (!settings) {
-    root.replaceChildren(el("p", "p-6 text-gray-700", "Translation has not been set up yet. Enter the keys under Manage > Translation."));
+    root.replaceChildren(el("p", "p-6 text-gray-700", NOT_SET_UP));
     return;
   }
   const file = input("file");
@@ -182,44 +183,33 @@ export async function showTranslationSettings(root: HTMLElement): Promise<void> 
 
   async function load(): Promise<void> {
     const { settings } = await get<Translation>("translation");
+    if (!settings) {
+      page.replaceChildren(el("p", "text-sm text-gray-700", NOT_SET_UP));
+      return;
+    }
     const edit = () => {
-      const key = input("file");
-      key.accept = ".json,application/json";
-      key.required = !settings;
       const folder = input("url");
       folder.required = true;
-      folder.placeholder = "https://drive.google.com/drive/folders/…";
-      folder.value = settings ? folderAddress(settings.folder_id) : "";
-      const address = input("url");
-      address.required = true;
-      address.placeholder = "https://NAME.openai.azure.com";
-      address.value = settings?.chatgpt_address ?? "";
+      folder.value = folderAddress(settings.folder_id);
       const deployment = input("text");
       deployment.required = true;
       deployment.maxLength = 200;
-      deployment.value = settings?.chatgpt_deployment ?? "";
-      const chatGptKey = input("password");
-      chatGptKey.required = !settings;
-      chatGptKey.autocomplete = "off";
-      const keep = settings ? " (leave blank to keep)" : "";
-      editor.form("Translation settings", [
-        field(`Google service account key file${keep}`, key), field("Google Drive folder link", folder), field("Azure address", address),
-        field("ChatGPT deployment name", deployment), field(`Azure key${keep}`, chatGptKey),
-        el("p", "text-sm text-gray-600 sm:col-span-2 lg:col-span-3", "Share the folder with the service account as Editor. Google and ChatGPT are both tried before anything is saved."),
+      deployment.value = settings.chatgpt_deployment;
+      editor.form("Edit translation settings", [
+        field("Google Drive folder link", folder), field("ChatGPT deployment name", deployment),
+        el("p", "text-sm text-gray-600 sm:col-span-2 lg:col-span-3", `Share the folder with ${settings.google_email} as Editor. Both are tried before anything is saved.`),
       ], async () => {
-        await send("PUT", "translation", { google_key: await key.files?.[0]?.text() ?? "", folder: folder.value, chatgpt_address: address.value, chatgpt_deployment: deployment.value, chatgpt_key: chatGptKey.value });
+        await send("PUT", "translation", { folder: folder.value, chatgpt_deployment: deployment.value });
         editor.close();
         await load();
-        editor.message.textContent = "Both keys work. Saved.";
+        editor.message.textContent = "Saved.";
       });
     };
     page.replaceChildren(
-      ...(settings ? [
-        el("p", "text-sm text-gray-700", `Google signs in as ${settings.google_email}. New worksheets go in `, newTabLink("this folder", folderAddress(settings.folder_id)), "."),
-        el("p", "mt-1 text-sm text-gray-700", `ChatGPT is the deployment “${settings.chatgpt_deployment}” at ${settings.chatgpt_address}.`),
-        el("p", "mt-1 text-sm text-gray-600", `Changed ${localTime(settings.updated_at)} by ${settings.updated_by}. The keys are stored encrypted and are never shown.`),
-      ] : [el("p", "text-sm text-gray-700", "Worksheets need a Google service account and a ChatGPT deployment on Azure.")]),
-      el("div", "mt-3", button(settings ? "Edit" : "Set up", settings ? SECONDARY : PRIMARY, edit)));
+      el("p", "text-sm text-gray-700", "Every admin uses these settings. New worksheets go in ", newTabLink("this folder", folderAddress(settings.folder_id)), "."),
+      el("p", "mt-1 text-sm text-gray-700", `ChatGPT is the deployment “${settings.chatgpt_deployment}” at ${settings.chatgpt_address}. Google signs in as ${settings.google_email}.`),
+      el("p", "mt-1 text-sm text-gray-600", `Changed ${localTime(settings.updated_at)} by ${settings.updated_by}.`),
+      el("div", "mt-3", button("Edit", SECONDARY, edit)));
   }
 
   await load();

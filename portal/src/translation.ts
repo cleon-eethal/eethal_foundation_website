@@ -34,7 +34,7 @@ const stored = (env: Env) => env.DB.prepare("SELECT * FROM translation_settings"
 
 async function settings(env: Env): Promise<Stored> {
   const found = await stored(env);
-  if (!found) throw new HttpError("Set up translation first, under Manage > Translation", 409);
+  if (!found) throw new HttpError("Translation has not been set up yet. See “Translation worksheets” in portal/README.md", 409);
   return found;
 }
 
@@ -42,7 +42,7 @@ async function open(env: Env, purpose: string, sealed: string): Promise<string> 
   try {
     return await unseal(env, purpose, sealed);
   } catch {
-    throw new HttpError("The keys need to be entered again, under Manage > Translation", 409); // the client secret has changed
+    throw new HttpError("The translation keys need to be set again. See “Translation worksheets” in portal/README.md", 409); // the client secret has changed
   }
 }
 
@@ -227,32 +227,35 @@ function readAddress(value: unknown): string {
   return url.origin;
 }
 
-/** Blank keys keep the stored ones. Everything is tried before it is saved. */
-async function save(env: Env, given: any, who: string) {
-  if (!env.GOOGLE_CLIENT_SECRET) throw new HttpError("Set up Google sign-in first. Its secret protects these keys", 409);
-  const old = await stored(env);
-  const typed = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-  const folder = folderId(given?.folder);
-  const address = readAddress(given.chatgpt_address);
-  const deployment = readText(given.chatgpt_deployment, "Deployment name");
-  if (!deployment) throw new HttpError("Enter the deployment name");
-  if (!old && !(typed(given.google_key) && typed(given.chatgpt_key))) throw new HttpError("Both keys are needed the first time");
-  const googleText = typed(given.google_key) || await open(env, GOOGLE_PURPOSE, old!.google_key);
-  const chatGptKey = typed(given.chatgpt_key) || await open(env, CHATGPT_PURPOSE, old!.chatgpt_key);
-  if (!/^[\x21-\x7e]+$/.test(chatGptKey)) throw new HttpError("That is not an Azure key");
+export interface Setup { googleKey: string; folder: string; chatGptKey: string; address: string; deployment: string }
 
-  const key = readGoogleKey(googleText);
+/** Try everything for real, and give back what to store. Used by the page, and by set_translation_keys.ts. */
+export async function tried(given: Setup) {
+  const folder = folderId(given.folder);
+  const address = readAddress(given.address);
+  const deployment = readText(given.deployment, "Deployment name");
+  if (!deployment) throw new HttpError("Enter the deployment name");
+  if (!/^[\x21-\x7e]+$/.test(given.chatGptKey)) throw new HttpError("That is not an Azure key");
+  const key = readGoogleKey(given.googleKey);
   const found = await google(await googleToken(key), `${DRIVE}/${folder}?supportsAllDrives=true&fields=mimeType,capabilities(canAddChildren)`).catch((error) => {
     throw error instanceof HttpError ? new HttpError(`Could not open the folder. Share it with ${key.client_email} as Editor. ${error.message}`) : error;
   });
   if (!found.capabilities?.canAddChildren) throw new HttpError(`Share the folder with ${key.client_email} as Editor`);
-  await chatGpt({ key: chatGptKey, address, deployment }, [{ role: "user", content: "Say OK" }]);
+  await chatGpt({ key: given.chatGptKey, address, deployment }, [{ role: "user", content: "Say OK" }]);
+  return { folder, address, deployment, email: key.client_email };
+}
 
-  await env.DB.prepare(`INSERT INTO translation_settings (id, google_key, google_email, folder_id, chatgpt_key, chatgpt_address, chatgpt_deployment, updated_at, updated_by)
-    VALUES (1, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
-    ON CONFLICT (id) DO UPDATE SET google_key = excluded.google_key, google_email = excluded.google_email, folder_id = excluded.folder_id, chatgpt_key = excluded.chatgpt_key,
-      chatgpt_address = excluded.chatgpt_address, chatgpt_deployment = excluded.chatgpt_deployment, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
-    .bind(await seal(env, GOOGLE_PURPOSE, googleText), key.client_email, folder, await seal(env, CHATGPT_PURPOSE, chatGptKey), address, deployment, who).run();
+/** Both keys, encrypted for the database. */
+export const sealKeys = async (env: Env, googleKey: string, chatGptKey: string) =>
+  ({ google: await seal(env, GOOGLE_PURPOSE, googleKey), chatGpt: await seal(env, CHATGPT_PURPOSE, chatGptKey) });
+
+/** Admins choose the folder and the model. The keys only come from the command line. */
+async function save(env: Env, given: any, who: string) {
+  const old = await settings(env);
+  const { folder, deployment } = await tried({
+    googleKey: await open(env, GOOGLE_PURPOSE, old.google_key), chatGptKey: await open(env, CHATGPT_PURPOSE, old.chatgpt_key),
+    address: old.chatgpt_address, folder: given?.folder, deployment: given?.chatgpt_deployment });
+  await env.DB.prepare("UPDATE translation_settings SET folder_id = ?, chatgpt_deployment = ?, updated_at = datetime('now'), updated_by = ?").bind(folder, deployment, who).run();
   return {};
 }
 

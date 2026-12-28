@@ -116,12 +116,30 @@ The portal can send from the account but cannot read it. Connect it again after 
 
 **Worksheets made** lists them, and a story that already has one is pointed out. Worksheets made before this, or by hand, are not known here.
 
-To set it up (once, on each database), open **Manage > Translation**:
+Every admin uses the same keys, which are set once for each database from the command line. Put everything but the Azure key in `~/.config/eethal/translation.json`, outside this repository:
 
-- **Google**: the service account's key file, and the folder for new worksheets, shared with that account as Editor. Its project needs the Drive, Sheets and Cloud Translation APIs turned on. This may be the same account the sync uses.
-- **ChatGPT**: the address, deployment name and key from Azure OpenAI. `gpt-6.2-sol` is a good choice as of December 2026. Models are retired after a year or two; deploy a newer one in Azure and change the name here.
+```json
+{
+  "google_key_file": "/path/to/service-account-key.json",
+  "folder": "https://drive.google.com/drive/folders/...",
+  "chatgpt_address": "https://NAME.openai.azure.com",
+  "chatgpt_deployment": "gpt-6.2-sol"
+}
+```
 
-Both are tried before anything is saved. The keys are stored encrypted with `GOOGLE_CLIENT_SECRET`, so enter them again after changing it. Suggestions use Google's Translation LLM and Azure, which both charge by use.
+Then run one of these, and paste the Azure key when asked:
+
+```sh
+npm run set-translation-keys                  # the sample database
+npm run set-translation-keys -- real-2025     # another laptop database
+npm run set-translation-keys -- production
+```
+
+- Both keys are tried before anything is saved. They are stored encrypted with `GOOGLE_CLIENT_SECRET`, so run this again after changing it. Running it again keeps the folder and model that admins have chosen.
+- The Google account may be the one the sync uses. Its project needs the Drive, Sheets and Cloud Translation APIs turned on, and the folder must be shared with it as Editor.
+- Admins can change the folder and the ChatGPT deployment under **Manage > Translation**. Models are retired after a year or two; deploy a newer one in Azure and change the name there.
+- Suggestions use Google's Translation LLM and Azure, which both charge by use.
+- A laptop makes real Google Sheets, in whichever folder it is set to.
 
 ## See the data in a browser
 
