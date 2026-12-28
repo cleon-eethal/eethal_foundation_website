@@ -14,7 +14,7 @@ import { nextSort, sortRows } from "../../assets/js/portal/sort.ts";
 import { linkFromFile, readStory, storyNumber } from "../../assets/js/portal/story.ts";
 import { CONTACTS, VOLUNTEERS, parseCsv, toCsv, toRows } from "../../assets/js/portal/spreadsheet.ts";
 import { message, periodName, programNames } from "../src/mail.ts";
-import { layout, nextName, sealKeys, tried } from "../src/translation.ts";
+import { isAbout, layout, nextName, sealKeys, tried } from "../src/translation.ts";
 import worker from "../src/worker.ts";
 
 const here = import.meta.dirname;
@@ -629,6 +629,14 @@ test("the name of a worksheet", () => {
   assert.equal(nextName(["Untitled"], 1, false, "The Kite"), "SW1-1 The Kite");
 });
 
+test("which worksheets are about a story", () => {
+  const about = (name: string) => isAbout(name, "Grandma's Kite");
+  for (const name of ["Grandma's Kite", "SW2-1656 Grandma's Kite - Asha ", "*SW2-12* GRANDMA\u2019S KITE!", "SW3- 9Grandma's Kite Original Publisher: Demo"]) assert.ok(about(name), name);
+  for (const name of ["SW2-1 Grandma's Kite Festival", "SW2-1 Kite", "SW2-1 "]) assert.ok(!about(name), name);
+  assert.ok(isAbout("SW2-1 My family-Part - 2", "My family-Part - 2"));
+  assert.ok(!isAbout("SW2-1 !!", "??"));
+});
+
 test("the layout of a worksheet", () => {
   const { words, requests } = layout(7, "=Title", "https://storyweaver.org.in/en/stories/1-a", [
     { page: "1", english: "=Title", google: "அ", chatgpt: "ஆ" }, { page: "2", english: "Two  words", google: "", chatgpt: "இ" }]);
@@ -726,6 +734,18 @@ test("translation worksheets", async () => {
   for (const wrong of [{ only: [] }, { only: [3] }, { only: [1, 1] }, { only: 1 }, { tamil: ["இ"] }, { tamil: [1, 2] }]) assert.equal((await during("POST", "translation/chatgpt", { texts, ...wrong })).status, 400);
   assert.equal((await during("POST", "translation/google", { texts: ["One", " "] })).status, 400);
   assert.equal((await during("POST", "translation/google", { texts: ["x".repeat(25_001)] })).status, 400);
+
+  // Worksheets the story already has
+  const look = async (query: string, answers = {}) => pretend(answers, () => call(`/api/translation/existing?${query}`, { env: secret }));
+  const files = (...list: object[]) => ({ "drive/v3/files?q=": () => Response.json({ files: list }) });
+  const old = { id: "a", name: "SW2-7 The Kite - Asha ", createdTime: "2025-01-01T00:00:00Z" };
+  const response = await look(`title=${encodeURIComponent("The Kite")}&link=${encodeURIComponent("https://storyweaver.org.in/en/stories/77-kite")}`, files(old, { ...old, id: "b", createdTime: "2026-01-01T00:00:00Z" }));
+  assert.deepEqual((await response.json() as any).worksheets.map((w: any) => [w.google_id, w.name]), [["b", "SW2-7 The Kite - Asha"], ["a", "SW2-7 The Kite - Asha"]]); // each once, newest first
+  const searched = () => asked.filter(({ address }) => address.includes("?q=")).map(({ address }) => new URL(address).searchParams.get("q")!);
+  assert.ok(searched()[0].endsWith("fullText contains '77'") && searched()[1].endsWith("name contains 'The Kite'") && searched()[0].includes("'folder-67890' in parents and trashed = false"));
+  assert.deepEqual(await (await look(`title=${encodeURIComponent("Other' or '\\")}`, files(old))).json(), { worksheets: [] }); // a different title
+  assert.ok(searched()[0].endsWith("name contains 'Other\\' or \\'\\\\'"));
+  assert.equal((await look("title=x", { "drive/v3/files?q=": refusal })).status, 502);
 
   const story = { title: "The Kite", link: "https://storyweaver.org.in/en/stories/1-kite", level: 2, verified: false, pages: [{ page: "1", english: "The Kite", google: "அ", chatgpt: "" }] };
   assert.equal((await during("POST", "translation/worksheet", { ...story, link: "https://evil.example/" })).status, 400);

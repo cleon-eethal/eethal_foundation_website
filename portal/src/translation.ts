@@ -290,6 +290,32 @@ async function save(env: Env, given: any, who: string) {
   return {};
 }
 
+// ---- Worksheets a story already has ----
+
+/** The story a worksheet's name is about, however it was typed: "SW2-1656 Fruit Cocktail - Asha" may be "fruitcocktail". */
+function storyNames(name: string): string[] {
+  const story = name.replace(/^\s*\*?\s*SW\s*\d?\s*-\s*\d+\s*\*?/i, "").split(/\bOriginal Publisher\b/)[0];
+  return [story, story.replace(/\s-\s[^-]*$/, "")].map((text) => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "")).filter(Boolean);
+}
+export const isAbout = (name: string, title: string) => storyNames(name).some((story) => story === storyNames(title)[0]);
+
+/** Worksheets in the folder that have this story's StoryWeaver number in them, or its title as their name. Newest first. */
+async function existing(env: Env, params: URLSearchParams) {
+  const title = (params.get("title") ?? "").trim().slice(0, 200);
+  const number = /\/stories\/(?:SW-)?(\d+)/i.exec(params.get("link") ?? "")?.[1];
+  const { google_key, folder_id } = await settings(env);
+  const token = await googleToken(readGoogleKey(await open(env, GOOGLE_PURPOSE, google_key)));
+  const search = async (condition: string): Promise<{ id: string; name: string; createdTime: string }[]> => (await google(token, `${DRIVE}?${new URLSearchParams({
+    q: `'${folder_id}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.spreadsheet' and ${condition}`, pageSize: "100",
+    fields: "files(id,name,createdTime)", supportsAllDrives: "true", includeItemsFromAllDrives: "true" })}`)).files;
+  const [byNumber, byTitle] = await Promise.all([
+    number ? search(`fullText contains '${number}'`) : [],
+    title ? search(`name contains '${title.replace(/[\\']/g, "\\$&")}'`) : [],
+  ]);
+  const found = new Map([...byNumber, ...byTitle.filter(({ name }) => isAbout(name, title))].map((file) => [file.id, file]));
+  return { worksheets: [...found.values()].sort((a, b) => b.createdTime.localeCompare(a.createdTime)).map(({ id, name, createdTime }) => ({ google_id: id, name: name.trim(), created: createdTime })) };
+}
+
 /** The keys themselves are never sent back. */
 async function overview(env: Env) {
   const [found, worksheets] = await Promise.all([stored(env),
@@ -301,6 +327,7 @@ async function overview(env: Env) {
 export async function translation(env: Env, request: Request, action: string | null, who: string): Promise<unknown> {
   const { method } = request;
   if (!action && method === "GET") return overview(env);
+  if (action === "existing" && method === "GET") return existing(env, new URL(request.url).searchParams);
   if (!action && method === "PUT") return save(env, await readBody(request), who);
   if (method === "POST" && action === "google") {
     const given = await readBody(request);

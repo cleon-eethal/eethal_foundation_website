@@ -7,6 +7,7 @@ import { newTabLink, sheetAddress } from "./years.ts";
 
 interface Settings { google_email: string; folder_id: string; chatgpt_address: string; chatgpt_deployment: string; updated_at: string; updated_by: string }
 interface Worksheet { google_id: string; title: string; link: string; words: number; created_at: string; created_by: string }
+interface Existing { google_id: string; name: string; created: string }
 interface Translation { settings: Settings | null; worksheets: Worksheet[] }
 
 const NOT_SET_UP = "Translation has not been set up on this site yet. It is done once, for every admin; see “Translation worksheets” in portal/README.md.";
@@ -38,8 +39,12 @@ async function readFile(file: File): Promise<Story> {
   return readStory(texts);
 }
 
+const existing = async (title: string, link: string) => (await get<{ worksheets: Existing[] }>("translation/existing", { title, link })).worksheets;
+const existingList = (found: Existing[]) => el("ul", "mt-2 list-disc space-y-1 pl-5 text-sm text-gray-700",
+  ...found.map((w) => el("li", "", newTabLink(w.name, sheetAddress(w.google_id)), `, made ${new Date(w.created).toLocaleDateString()}`)));
+
 export async function showWorksheetMaker(root: HTMLElement): Promise<void> {
-  const { settings, worksheets } = await get<Translation>("translation");
+  const { settings } = await get<Translation>("translation");
   if (!settings) {
     root.replaceChildren(el("p", "p-6 text-gray-700", NOT_SET_UP));
     return;
@@ -58,7 +63,20 @@ export async function showWorksheetMaker(root: HTMLElement): Promise<void> {
     story.replaceChildren(el("p", "p-4 text-sm text-gray-600", "Reading the PDF…"));
     try {
       const found = await readFile(chosen);
-      if (request === latest) story.replaceChildren(storyForm(found, linkFromFile(chosen.name), worksheets));
+      const address = linkFromFile(chosen.name);
+      if (request !== latest) return;
+      const open = () => story.replaceChildren(storyForm(found, address));
+      story.replaceChildren(el("p", "p-4 text-sm text-gray-600", "Checking whether this story already has a worksheet…"));
+      let before: Existing[] = [];
+      let failed = "";
+      try {
+        before = await existing(found.title, address);
+      } catch (reason) {
+        failed = (reason as Error).message;
+      }
+      if (request !== latest) return;
+      if (before.length || failed) story.replaceChildren(confirmStory(found.title, before, failed, open, () => { file.value = ""; story.replaceChildren(); file.focus(); }));
+      else open();
     } catch (error) {
       if (request !== latest) return;
       story.replaceChildren();
@@ -66,11 +84,22 @@ export async function showWorksheetMaker(root: HTMLElement): Promise<void> {
     }
   });
   root.replaceChildren(
-    el("section", "p-4", el("p", "mb-3 text-sm text-gray-700", "Download the story's PDF from StoryWeaver, then choose it here. Nothing is sent until you ask for translations."),
+    el("section", "p-4", el("p", "mb-3 text-sm text-gray-700", "Download the story's PDF from StoryWeaver, then choose it here. Nothing is translated until you ask."),
       el("div", "max-w-md", field("Story PDF", file)), problem), story);
 }
 
-function storyForm(found: Story, address: string, worksheets: Worksheet[]): HTMLElement {
+/** Ask before starting a story that may already have been given out. */
+function confirmStory(title: string, found: Existing[], failed: string, proceed: () => void, stop: () => void): HTMLElement {
+  const box = el("section", "rounded-lg border border-amber-500 bg-amber-50 p-4",
+    el("h2", "text-lg font-semibold text-gray-900", failed ? "Could not check for existing worksheets" : found.length === 1 ? `“${title}” already has a worksheet` : `“${title}” already has ${found.length} worksheets`),
+    failed ? el("p", "mt-2 text-sm text-gray-700", `${failed}. This story may already have one.`) : existingList(found),
+    el("p", "mt-3 text-sm text-gray-700", "Do you want to make another worksheet for this story?"),
+    el("div", "mt-3 flex flex-wrap gap-3", button("Choose another PDF", PRIMARY, stop), button(failed ? "Continue without checking" : "Yes, make another", SECONDARY, proceed)));
+  box.setAttribute("role", "alert");
+  return el("div", "p-4", box);
+}
+
+function storyForm(found: Story, address: string): HTMLElement {
   const title = input("text");
   title.value = found.title;
   title.maxLength = 200;
@@ -81,14 +110,17 @@ function storyForm(found: Story, address: string, worksheets: Worksheet[]): HTML
   level.value = found.level ? String(found.level) : "";
   const verified = input("checkbox");
   verified.className = "rounded border-gray-300 text-eethal-600";
-  const made = el("p", "text-sm text-amber-900 sm:col-span-2");
-  const checkMade = () => {
+  // The story was checked when it was chosen. A different link may be a different story.
+  const made = el("div", "text-sm text-amber-900 sm:col-span-2");
+  let checked = storyNumber(address);
+  link.addEventListener("change", async () => {
     const number = storyNumber(link.value);
-    const before = number ? worksheets.filter((w) => storyNumber(w.link) === number) : [];
-    made.replaceChildren(...before.flatMap((w) => ["This story already has a worksheet: ", newTabLink(w.title, sheetAddress(w.google_id)), `, made ${localTime(w.created_at)} by ${w.created_by}. `]));
-  };
-  link.addEventListener("input", checkMade);
-  checkMade();
+    if (number === checked) return;
+    checked = number;
+    made.replaceChildren();
+    const before = number ? await existing("", link.value).catch(() => []) : [];
+    if (number === checked && before.length) made.replaceChildren("This link already has a worksheet:", existingList(before));
+  });
 
   // The title is page 1 and the description comes last, as volunteers expect.
   const row = (page: string, text: HTMLInputElement | HTMLTextAreaElement, className = ""): Row => {

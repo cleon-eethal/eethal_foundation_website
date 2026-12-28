@@ -110,14 +110,14 @@ The portal can send from the account but cannot read it. Connect it again after 
 
 **Translation > New worksheet** turns a story's PDF from StoryWeaver into a Google Sheet for volunteers and teachers:
 
-1. Choose the PDF. The browser reads the title, pages and description, and works out the link from the file's name. Correct anything that was misread.
+1. Choose the PDF. The browser reads the title, pages and description, and works out the link from the file's name. Correct anything that was misread. If the story already has a worksheet in the folder, it shows them and asks before going on. It looks for the StoryWeaver number inside the worksheets, and for the title in their names, so renamed and older ones are found too.
 2. **Get AI translations** asks Google and ChatGPT to translate the whole story. After that, only what is needed is sent:
    - **↻ Another version** changes one page from one of them. ChatGPT writes a new version that still fits the story. Google always answers the same text in the same way, so its button switches between its two models.
    - Changing a page's English only clears that page. Undoing the change brings its Tamil back.
    - Anything that failed or changed can be translated by itself, or all together with the button at the end.
 3. **Create worksheet** makes the sheet in the Google Drive folder, named with the reading level and the next number, such as `SW2-1701 The Kite`. Verified stories are ticked by hand, and have a star and numbers of their own, such as `*SW2-2087 The Kite`. The next number is one more than the highest in that folder, so an empty folder starts at 1. Volunteers get the folder's own sharing.
 
-**Worksheets made** lists them, and a story that already has one is pointed out. Worksheets made before this, or by hand, are not known here.
+**Worksheets made** lists the ones made in the portal.
 
 Every admin uses the same keys, which are set once for each database from the command line. Put everything but the Azure key in `~/.config/eethal/translation.json`, outside this repository:
 
