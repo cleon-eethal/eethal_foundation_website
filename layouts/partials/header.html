@@ -1,4 +1,4 @@
-{{/* Shown only when the portal page is in the build. The public site skips drafts, so it has no portal. */}}
+{{/* Listed under About only when the portal page is in the build. The public site skips drafts, so it has no portal. */}}
 {{ $portal := "" }}
 {{ with site.GetPage "/portal" }}{{ $portal = .RelPermalink }}{{ end }}
 <header class="bg-eethal-50 shadow-md sticky top-0 z-50 border-b-2 border-eethal-200">
@@ -14,7 +14,7 @@
       </a>
 
       <!-- Desktop Navigation -->
-      <nav class="hidden lg:flex items-center space-x-8{{ if $portal }} ml-auto{{ end }}">
+      <nav class="hidden lg:flex items-center space-x-8">
         {{ range .Site.Menus.main }}
           {{ if eq .Name "Young Translators" }}
             <!-- Dropdown menu for Young Translators -->
@@ -44,11 +44,16 @@
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                 </svg>
               </a>
-              <div class="absolute hidden group-hover:block bg-white shadow-lg pt-2 -mt-2 w-56 rounded-md left-0 top-full">
+              <div class="absolute hidden group-hover:block bg-white shadow-lg pt-2 -mt-2 w-56 rounded-md right-0 top-full">
                 <div class="py-2">
                   {{ range site.Menus.about }}
                   <a href="{{ .URL }}" class="block px-4 py-2 text-gray-700 hover:bg-eethal-50 hover:text-eethal-600">
                     {{ .Name }}
+                  </a>
+                  {{ end }}
+                  {{ with $portal }}
+                  <a href="{{ . }}" class="block px-4 py-2 text-gray-700 hover:bg-eethal-50 hover:text-eethal-600">
+                    Portal
                   </a>
                   {{ end }}
                 </div>
@@ -62,15 +67,6 @@
         {{ end }}
       </nav>
 
-      {{ with $portal }}
-        <!-- main.js shows Login, or Portal and Logout, once it knows which -->
-        <div id="account" class="invisible ml-auto mr-4 flex items-center gap-4 lg:ml-8 lg:mr-0">
-          <a href="{{ . }}" data-signed-in class="hidden font-medium text-gray-700 hover:text-eethal-600 max-sm:!hidden">Portal</a>
-          <a href="{{ . }}" data-signed-out class="rounded-md border border-eethal-600 px-4 py-1.5 font-medium text-eethal-600 hover:bg-eethal-600 hover:text-white">Login</a>
-          <button type="button" id="logout" class="hidden rounded-md border border-eethal-600 px-4 py-1.5 font-medium text-eethal-600 hover:bg-eethal-600 hover:text-white">Logout</button>
-        </div>
-      {{ end }}
-
       <!-- Mobile Menu Button -->
       <button id="mobile-menu-toggle" class="lg:hidden text-gray-700 hover:text-eethal-600">
         <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -81,9 +77,6 @@
 
     <!-- Mobile Navigation -->
     <nav id="mobile-menu" class="hidden lg:hidden pb-4 space-y-2">
-      {{ with $portal }}
-        <a href="{{ . }}" data-signed-in class="hidden py-2 text-gray-700 hover:text-eethal-600 font-medium sm:!hidden">Portal</a>
-      {{ end }}
       {{ range .Site.Menus.main }}
         <a href="{{ .URL }}" class="block py-2 text-gray-700 hover:text-eethal-600 font-medium">
           {{ .Name }}
@@ -99,6 +92,11 @@
           {{ range site.Menus.about }}
           <a href="{{ .URL }}" class="block py-2 pl-4 text-gray-600 hover:text-eethal-600">
             {{ .Name }}
+          </a>
+          {{ end }}
+          {{ with $portal }}
+          <a href="{{ . }}" class="block py-2 pl-4 text-gray-600 hover:text-eethal-600">
+            Portal
           </a>
           {{ end }}
         {{ end }}
