@@ -39,7 +39,7 @@ const sumColumns: Column<Sums>[] = [
 
 /** The parts of the portal, each with its own row of tabs. */
 const SECTIONS: { title: string; tabs: [View, string][] }[] = [
-  { title: "Hours reports", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["send", "Send certificates"], ["issues", "To fix"]] },
+  { title: "Volunteer Logs", tabs: [["people", "Volunteers"], ["teams", "Teams"], ["entries", "Entries"], ["charts", "Charts"], ["send", "Send certificates"], ["issues", "To fix"]] },
   { title: "Translation", tabs: [["worksheet", "New worksheet"], ["worksheets", "Worksheets made"]] },
   { title: "Manage", tabs: [["info", "Volunteer info"], ["manage", "Organizations & teams"], ["designs", "Certificates"], ["mail", "Email"], ["translation", "Translation"], ["years", "Years"], ["admins", "Admins"]] },
 ];
