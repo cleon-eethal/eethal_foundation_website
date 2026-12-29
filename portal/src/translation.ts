@@ -36,7 +36,7 @@ const stored = (env: Env) => env.DB.prepare("SELECT * FROM translation_settings"
 
 async function settings(env: Env): Promise<Stored> {
   const found = await stored(env);
-  if (!found) throw new HttpError("Translation has not been set up yet. See “Translation worksheets” in portal/README.md", 409);
+  if (!found) throw new HttpError("Translation has not been set up yet. An admin can do it under Manage > Translation", 409);
   return found;
 }
 
@@ -44,7 +44,7 @@ async function open(env: Env, purpose: string, sealed: string): Promise<string> 
   try {
     return await unseal(env, purpose, sealed);
   } catch {
-    throw new HttpError("The translation keys need to be set again. See “Translation worksheets” in portal/README.md", 409); // the client secret has changed
+    throw new HttpError("Both translation keys need to be entered again, under Manage > Translation", 409); // the client secret has changed
   }
 }
 
@@ -258,10 +258,10 @@ function readAddress(value: unknown): string {
   return url.origin;
 }
 
-export interface Setup { googleKey: string; folder: string; chatGptKey: string; address: string; deployment: string }
+interface Setup { googleKey: string; folder: string; chatGptKey: string; address: string; deployment: string }
 
-/** Try everything for real, and give back what to store. Used by the page, and by set_translation_keys.ts. */
-export async function tried(given: Setup) {
+/** Try everything for real, and give back what to store. */
+async function tried(given: Setup) {
   const folder = folderId(given.folder);
   const address = readAddress(given.address);
   const deployment = readText(given.deployment, "Deployment name");
@@ -276,17 +276,20 @@ export async function tried(given: Setup) {
   return { folder, address, deployment, email: key.client_email };
 }
 
-/** Both keys, encrypted for the database. */
-export const sealKeys = async (env: Env, googleKey: string, chatGptKey: string) =>
-  ({ google: await seal(env, GOOGLE_PURPOSE, googleKey), chatGpt: await seal(env, CHATGPT_PURPOSE, chatGptKey) });
-
-/** Admins choose the folder and the model. The keys only come from the command line. */
+/** Admins set everything here, once for all of them. A key left out stays as it is. Nothing is saved unless all of it works. */
 async function save(env: Env, given: any, who: string) {
-  const old = await settings(env);
-  const { folder, deployment } = await tried({
-    googleKey: await open(env, GOOGLE_PURPOSE, old.google_key), chatGptKey: await open(env, CHATGPT_PURPOSE, old.chatgpt_key),
-    address: old.chatgpt_address, folder: given?.folder, deployment: given?.chatgpt_deployment });
-  await env.DB.prepare("UPDATE translation_settings SET folder_id = ?, chatgpt_deployment = ?, updated_at = datetime('now'), updated_by = ?").bind(folder, deployment, who).run();
+  const old = await stored(env);
+  const typed = (name: string) => (typeof given?.[name] === "string" ? given[name].trim() as string : "");
+  // A saved key only ever goes to the address it was entered for.
+  if (old && !typed("chatgpt_key") && readAddress(given?.chatgpt_address) !== old.chatgpt_address) throw new HttpError("Enter the Azure key that goes with the new address");
+  const googleKey = typed("google_key") || (old ? await open(env, GOOGLE_PURPOSE, old.google_key) : "");
+  const chatGptKey = typed("chatgpt_key") || (old ? await open(env, CHATGPT_PURPOSE, old.chatgpt_key) : "");
+  if (!googleKey) throw new HttpError("Choose the Google key file");
+  if (!chatGptKey) throw new HttpError("Enter the Azure key");
+  const { folder, address, deployment, email } = await tried({ googleKey, chatGptKey, folder: given?.folder, address: given?.chatgpt_address, deployment: given?.chatgpt_deployment });
+  await env.DB.prepare(`INSERT OR REPLACE INTO translation_settings (id, google_key, google_email, folder_id, chatgpt_key, chatgpt_address, chatgpt_deployment, updated_at, updated_by)
+    VALUES (1, ?, ?, ?, ?, ?, ?, datetime('now'), ?)`)
+    .bind(await seal(env, GOOGLE_PURPOSE, googleKey), email, folder, await seal(env, CHATGPT_PURPOSE, chatGptKey), address, deployment, who).run();
   return {};
 }
 

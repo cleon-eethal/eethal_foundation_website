@@ -119,28 +119,14 @@ The portal can send from the account but cannot read it. Connect it again after 
 
 **Worksheets made** lists the ones made in the portal.
 
-Every admin uses the same keys, which are set once for each database from the command line. Put everything but the Azure key in `~/.config/eethal/translation.json`, outside this repository:
+Every admin uses the same keys. Any admin can set or replace them under **Manage > Translation**, once for each database:
 
-```json
-{
-  "google_key_file": "/path/to/service-account-key.json",
-  "folder": "https://drive.google.com/drive/folders/...",
-  "chatgpt_address": "https://NAME.openai.azure.com",
-  "chatgpt_deployment": "gpt-6.2-sol"
-}
-```
-
-Then run one of these, and paste the Azure key when asked:
-
-```sh
-npm run set-translation-keys                  # the sample database
-npm run set-translation-keys -- real-2025     # another laptop database
-npm run set-translation-keys -- production
-```
-
-- Both keys are tried before anything is saved. They are stored encrypted with `GOOGLE_CLIENT_SECRET`, so run this again after changing it. Running it again keeps the folder and model that admins have chosen.
+- **Google key file**: the service account's `.json` file. **Azure key**: KEY 1 or KEY 2 of the Azure OpenAI resource, under Keys and Endpoint.
+- Everything is tried before it is saved, so a key that does not work never replaces one that does. Keys are stored encrypted with `GOOGLE_CLIENT_SECRET` and are never shown again. After changing that secret, enter both again.
+- To replace a key, make the new one first (in Azure, use the other of the two), save it here, and only then delete or regenerate the old one.
+- A saved Azure key is only sent to the address it was entered for, so a new address needs its key too.
 - The Google account may be the one the sync uses. Its project needs the Drive, Sheets and Cloud Translation APIs turned on, and the folder must be shared with it as Editor.
-- Admins can change the folder and the ChatGPT deployment under **Manage > Translation**. Models are retired after a year or two; deploy a newer one in Azure and change the name there.
+- Models are retired after a year or two; deploy a newer one in Azure and change the deployment name.
 - Suggestions use Google's Translation LLM and Azure, which both charge by use.
 - A laptop makes real Google Sheets, in whichever folder it is set to.
 

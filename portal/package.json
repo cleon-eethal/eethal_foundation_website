@@ -9,7 +9,6 @@
     "copy-down": "./database.sh copy-down",
     "set-secrets": "NODE_USE_SYSTEM_CA=1 wrangler secret bulk .dev.vars",
     "add-admin": "./database.sh add-admin",
-    "set-translation-keys": "NODE_USE_SYSTEM_CA=1 node set_translation_keys.ts",
     "db:migrate": "wrangler d1 migrations apply eethal-portal --local",
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
     "test:sync": "../venv/bin/python -m pytest -q tests",
